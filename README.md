@@ -64,3 +64,7 @@ Campo aberto, com ruído branco de nível estimado. São resultados de simulaç�
 ## Aviso
 
 Confira as regras da Anatel, ou do seu país, antes de transmitir.
+
+## Licença
+
+[MIT](LICENSE)
