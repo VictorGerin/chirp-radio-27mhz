@@ -4,9 +4,9 @@ Rádio digital half duplex, parecido com o LoRa, feito com uma Blue Pill (STM32F
 
 > **Situação:** circuito desenhado e simulado; receptor em C testado no PC. **Nada foi montado em bancada ainda.**
 
-![Esquema atual](esquemas/half_duplex_uma_antena.png)
+O circuito inteiro trabalha com **3,3 V**, tirados da própria Blue Pill.
 
-O título da figura ainda mostra 27,084 MHz. O valor atual é 27,080 MHz.
+![Esquema](esquemas/esquema.png)
 
 ## Como funciona
 
@@ -35,21 +35,36 @@ Deve aparecer um pacote com o dado 40.
 
 Campo aberto, com ruído branco de nível estimado. São resultados de simulação, não medidas.
 
-| Distância | Pacotes perdidos |
+| Distância, campo aberto | Pacotes perdidos (2.000 por ponto) |
 |---|---|
-| até 100 m | 0,05% ou menos |
-| 150 m | 0,25% |
-| 175 m | 1,5% |
-| 200 m | 29% |
+| até 150 m | 0,1% ou menos |
+| 175 m | 2% (limite prático) |
+| 185 m | 8% |
+| 200 m | 36% |
+| 225 m | 90% |
 
-![Resultados do receptor em C](graficos/grafico_codigo_c.png)
+![Pacotes perdidos por distância](graficos/alcance.png)
+
+Um pacote a 80 m, atravessando o circuito simulado:
+
+![Pacote a 80 m](graficos/pacote_80m.png)
+
+## Placa
+
+Placa furada de ilhas separadas, com a Blue Pill fora dela. O projeto do KiCad 6 está em `placa/kicad/radio27.kicad_pro`.
+
+![Lado das peças](placa/lado_pecas.png)
+
+![Lado da solda](placa/lado_solda.png)
 
 ## Pastas
 
 - `codigo/`: receptor em C, gerador das tabelas e amostras de teste.
-- `esquemas/`: o atual (`half_duplex_uma_antena.png`) e dois antigos.
-- `graficos/`: principais resultados.
-- `simulacoes/`: scripts em Python, inclusive antigos. Alguns têm caminhos fixos (`/home/claude/t`) que precisam ser trocados.
+- `esquemas/`: esquema atual e o script que o desenha.
+- `placa/`: mapa da placa e arquivos do KiCad.
+- `simulacoes/`: simulações do circuito atual, em Python e ngspice.
+- `graficos/`: resultados do circuito atual.
+- `historico/`: versões antigas, só para consulta. Não usar para montar.
 - `CONTEXTO.md`: todos os detalhes e decisões do projeto.
 
 ## O que falta

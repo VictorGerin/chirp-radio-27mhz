@@ -15,3 +15,6 @@ __pycache__/
 
 # Saidas grandes das simulacoes
 *.npy
+
+# Saidas das simulacoes
+simulacoes/saida/
