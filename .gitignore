@@ -1,0 +1,17 @@
+# Compilados
+*.o
+*.elf
+*.hex
+*.map
+*.exe
+*.dll
+*.so
+codigo/receptor
+build/
+
+# Python
+__pycache__/
+*.pyc
+
+# Saidas grandes das simulacoes
+*.npy

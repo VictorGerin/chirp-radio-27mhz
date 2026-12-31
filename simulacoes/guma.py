@@ -1,0 +1,15 @@
+import numpy as np, matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
+plt.rcParams.update({"font.family":"DejaVu Sans","font.size":11,"axes.spines.top":False,"axes.spines.right":False,"axes.edgecolor":"#8a8984"})
+A,O,S="#2a78d6","#eb6834","#52514e"
+a=np.load("disc/pb.npy").astype(float); T=a[:,0]; t=T*1e3-1.2; y=a[:,2]; from scipy.ndimage import gaussian_filter1d as g1; hp=y-g1(y,900)
+w=np.hanning(4760);w/=w.sum(); e=2e3*abs(np.convolve(hp*np.exp(-2j*np.pi*84e3*T),w,"same"))
+w3=np.hanning(7000);w3/=w3.sum(); u=2e3*np.convolve(hp*np.exp(-2j*np.pi*81e3*T),w3,"same")
+r=e[(t>.8)&(t<1.2)].mean(); print("ref",r,[(round(q,2),round(e[np.argmin(abs(t-q))],1)) for q in np.arange(-.75,1.2,.05)]); m0=(t>.03)&(t<1.2); bad=t[m0][abs(e[m0]/r-1)>.12]; print("estavel apos",bad.max() if len(bad) else 0)
+q=(t>-.45)&(t<-.05); print("o2 falando",y[q].min(),y[q].max(),"a",a[q,1].min(),a[q,1].max())
+i=a[:,3]; h=lambda s,f:abs(2*np.mean(i[s]*np.hanning(s.sum())*2*np.exp(-2j*np.pi*f*T[s])))*1e3; s2=(t>.4)&(t<1.2); print("corrente mA falando 27.084:",h(q,27.084e6),"27.0:",h(q,27e6),"ouvindo 27.0",h(s2,27e6))
+f,x=plt.subplots(3,1,figsize=(11,10),sharex=True); d=slice(None,None,5); m=(t>-.8)&(t<1.2)
+x[0].plot(t[m][d],y[m][d],color=A,lw=.6); x[0].set(ylim=(0,3.5),ylabel="Volts"); x[0].set_title("Saída do receptor (PA0): volta ao repouso em 0,4 ms",loc="left",weight="bold")
+x[1].plot(t[m],e[m],color=A,lw=2); x[1].set(ylim=(0,max(60,1.35*r)),ylabel="Milivolts"); x[1].set_title("Só o sinal do outro módulo, em 84 kHz",loc="left",weight="bold")
+x[2].plot(t[m],u[m].real,color=A,lw=2,label="I"); x[2].plot(t[m],u[m].imag,color=O,lw=2,label="Q"); x[2].set(ylabel="Milivolts",ylim=(-1.8*r,1.8*r),xlabel="Tempo desde que ele parou de falar, em milissegundos",xlim=(-.8,1.2)); x[2].legend(loc="lower right",frameon=False,ncol=2); x[2].set_title("I e Q, vistos com 3 kHz de diferença para o giro aparecer",loc="left",weight="bold")
+for k in x: k.axvspan(-.5,0,color=O,alpha=.18,lw=0); k.grid(axis="y",color="#e4e3de",lw=.8); k.set_axisbelow(True); k.text(-.25,k.get_ylim()[1]*.96,"falando",ha="center",va="top",color=S); k.text(.05,k.get_ylim()[1]*.96,"ouvindo",va="top",color=S)
+f.tight_layout(h_pad=2); f.savefig("grafico_uma_antena.png",dpi=110,facecolor="white")
