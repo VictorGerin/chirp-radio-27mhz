@@ -4,7 +4,7 @@ Uso: python circuito.py PASTA_TEMP [caso ...]      ngspice: a biblioteca que vem
 Alimentacao unica de 3,3 V. Parasitas estimados (nao medidos):
  - cada trecho de fio: indutancia parcial de fio reto (0,8 mm; terra 1,2 mm)
  - capacitancia entre todas as redes: metodo dos momentos, uma carga por furo, com as ilhas vazias flutuando
- - pernas das pecas, e 8 cm de fio ate a Blue Pill
+ - pernas das pecas, e os 5 fios paralelos de 8 cm ate a Blue Pill, na distancia real entre os pinos da barra
 Fora do modelo: indutancia mutua entre trilhas, perdas do fenolite, campo da antena sobre a placa.
 """
 import ast, ctypes as C, json, os, subprocess, sys, time
@@ -64,6 +64,14 @@ def trechos():
     return out
 
 
+def cabo(x, l=80., d=.6):        # fios paralelos: L em nH e C em pF; x: posicao de cada fio em mm
+    D = np.abs(np.subtract.outer(x, x))
+    np.fill_diagonal(D, 1)
+    M = .2 * l * (np.arcsinh(l / D) - np.hypot(1, D / l) + D / l)
+    np.fill_diagonal(M, .2 * l * (np.log(4 * l / d) - .75))
+    return M, np.linalg.inv(M) * l ** 2 / 89.9 * 1.3        # LC = l2/c2 (nH.pF); 1,3 pela capa do fio
+
+
 def capacitancias():             # pF entre redes; "inf" vai para o terra
     q = [(x, y) for x in range(1, 25) for y in range(1, 19)]
     xy = np.array(q) * 2.54
@@ -109,9 +117,9 @@ def circuito(m=0., cj=0., ret=0., lo=True, sinal=True, ic0=None, hfe=300, vlo=No
     if m:
         for a, b, l in trechos():
             ind(no(nome(a).upper()), no(nome(b).upper()), l * m)
-        s.append(f"VREF {no('K4')} 0 0")                          # terra da antena no K4
-        centro = {"COMUM": "F7", "N1": "H7", "PA6": "M7", "L1B": "I3", "COL1": "G12", "BASE2": "G16", "PA0": "G21",
-                  "3V3F": "A12", "3V3": "A21", "GND": "B15"}
+        s.append(f"VREF {no('K21')} 0 0")                          # terra da antena no K21
+        centro = {"COMUM": "F18", "N1": "H18", "PA6": "M18", "L1B": "I22", "COL1": "G13", "BASE2": "G9", "PA0": "G5",
+                  "3V3F": "A13", "3V3": "K4", "GND": "J10"}
         for i, ((a, b), c) in enumerate(capacitancias().items()):
             if c * m > .005:
                 s.append(f"CX{i} {no(centro[a])} {no(centro[b])} {c * m:.4g}p")
@@ -136,10 +144,17 @@ def circuito(m=0., cj=0., ret=0., lo=True, sinal=True, ic0=None, hfe=300, vlo=No
             else:
                 s.append(f"{p} {a} {b} {VAL[p]:.4g}{ic}")
     if m:                                                        # fios de 8 cm ate a Blue Pill
-        for i, (vivo, ter) in enumerate((("PA6", "GND_PA6"), ("PA0", "GND_PA0"), ("3V3", "GND_3V3"))):
-            a, b, u, v = f"m{vivo}".lower(), "mg", no(FIOS[vivo]), no(FIOS[ter])
-            s.append(f"LT{i}A {a} {u} {80 * m}n\nLT{i}B {b} {v} {80 * m}n\nKT{i} LT{i}A LT{i}B .76\nCT{i} {u} {v} {3.8 * m}p\n"
-                     f"RT{i}A {a} {u} 1k\nRT{i}B {b} {v} 1k")
+        fs = [f for f in FIOS if f != "L2"]
+        Lf, Cf = cabo([h(FIOS[f])[0] * 2.54 for f in fs])
+        for i, f in enumerate(fs):
+            u, a = no(FIOS[f]), "mg" if f[:3] == "GND" else f"m{f}".lower()
+            s.append(f"LT{i} {a} {u} {Lf[i, i] * m:.5g}n\nRT{i} {a} {u} 1k")
+            for j in range(i):
+                s.append(f"KT{i}{j} LT{i} LT{j} {Lf[i, j] / Lf[i, i]:.4f}")
+                if f[:3] != "GND" or fs[j][:3] != "GND":
+                    s.append(f"CT{i}{j} {u} {no(FIOS[fs[j]])} {-Cf[i, j] * m:.4g}p")
+            if f[:3] != "GND":
+                s.append(f"CTG{i} {u} {no(FIOS['GND_1'])} {Cf[i].sum() * m:.4g}p")   # o que iria ao infinito vai ao terra
         s.append(f"CPIN mpa0 mg {5 * m}p")
         g, ant = "mg", no(FIOS["L2"])
     else:
@@ -156,8 +171,8 @@ def circuito(m=0., cj=0., ret=0., lo=True, sinal=True, ic0=None, hfe=300, vlo=No
     f = rf if rf is not None else "+".join(f"{E}*sin({2 * np.pi * (FLO + t):.10g}*time)" for t in TONS) if sinal else "0"
     s.append(f"BRF rf 0 V={f}\nVI rf rf1 0\nRAN rf1 r0 {ra}\nCAN r0 r1 {1 / (W0 * Xa):.6g}\nCJ r1 0 {cj + 1e-6}p\n"
              f"L2 r1 r2 {l2:.6g}\nRL2 r2 {ant} {Xa / 200:.4g}\nCL2 r1 {ant} .5p")
-    col = no("G12")
-    return s, ["mpa0", "mg" if m else "0", col, no("F7"), no("I4"), no("G16")]
+    col = no("G13")
+    return s, ["mpa0", "mg" if m else "0", col, no("F18"), no("I21"), no("G9")]
 
 
 class Spice:

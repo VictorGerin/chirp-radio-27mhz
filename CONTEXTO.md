@@ -2,7 +2,7 @@
 
 Atualizado em 31/12/2026: o circuito agora trabalha só com 3,3 V. Este arquivo resume o projeto inteiro. Para continuar em outro chat (ou com outra IA), anexe este arquivo e o que mais precisar da pasta.
 
-**Situação:** circuito desenhado e simulado, receptor em C pronto e testado no PC. **Nada foi montado em bancada ainda.**
+**Situação:** circuito desenhado e simulado, programa da Blue Pill (fala e ouve) pronto, testado no PC e em emulador. **Nada foi montado em bancada ainda.**
 
 ## 1. Objetivo e preferências
 
@@ -22,7 +22,7 @@ Atualizado em 31/12/2026: o circuito agora trabalha só com 3,3 V. Este arquivo 
 - PA6 (onda quadrada de 9 MHz; usa-se a 3ª harmônica, 27 MHz) → 100 Ω → 10 nF → **nó comum**.
 - No nó comum: L1 em série com 10 nF ao terra; 150 pF ao terra; L2 em série com a antena; base do Q1.
 - Q1: emissor no terra, coletor com 2,2 kΩ a +3,3 V filtrado e 330 pF ao terra. Polarização: 100 kΩ (R2) do coletor ao encontro de L1 com o 10 nF.
-- 10 nF → base do Q2: emissor no terra, 220 kΩ coletor-base, 2,2 kΩ a 3,3 V, 330 pF ao terra. O coletor vai ao PA0.
+- 10 nF → base do Q2: emissor no terra, 220 kΩ coletor-base, 2,2 kΩ a 3,3 V, 330 pF ao terra. O coletor vai direto ao PA0.
 
 **LED de sinal, opcional e analógico**
 - PA0 → 10 nF → Q3 (100 kΩ coletor-base, 2,2 kΩ a 3,3 V, 330 pF) → 10 nF → 1N4148 ao terra (ânodo no terra) e base do Q4. Emissor do Q4 com 47 Ω ao terra, LED vermelho entre 3,3 V e o coletor. Começa a acender com uns 60 mV no PA0, ou seja, só com o outro módulo perto.
@@ -43,7 +43,7 @@ Atualizado em 31/12/2026: o circuito agora trabalha só com 3,3 V. Este arquivo 
 - Conferir com o multímetro os 100 Ω do PA6 antes de ligar: em curto, o pino pode queimar.
 - O terra é a outra metade da antena: quatro fios de 10 cm no carrinho, ou o cabo USB na base.
 - Proteção contra estática na antena, sugerida e ainda **fora do desenho**: um BC546 como diodo na base do Q1 (base e coletor no terra, emissor no fio).
-- A junção de L2 com a antena é o ponto mais sensível: 0,5 pF a mais ao terra derruba o ganho de 265 para 39 vezes; 1 pF, para 19; 2 pF, para 10. Montar L2 no ar, longe da placa e do terra, e ajustar já no lugar final.
+- A junção de L2 com a antena é o ponto mais sensível: 0,5 pF a mais ao terra derruba o ganho de 293 para 36 vezes; 1 pF, para 23; 2 pF, para 12. Montar L2 no ar, longe da placa e do terra, e ajustar já no lugar final.
 - 100 nF nos terminais do motor. O código ainda não descarta os picos das faíscas.
 
 ## 3. Sinal
@@ -60,7 +60,7 @@ Atualizado em 31/12/2026: o circuito agora trabalha só com 3,3 V. Este arquivo 
 - SF maior: cerca de 3 dB por degrau, com o dobro do tempo.
 - Banda larga (125 kHz) e SF8 foram cogitados para velocidade, só em bancada, porque passam do limite da Anatel com antena.
 
-**Transmissor (como simulado, falta escrever para a placa):** o TIM3 gera ciclos de 8 tiques a 72 MHz. Um ciclo de 5 tiques adianta a fase em 45° em 27 MHz. A troca de fase deve ser **regular, sem sorteio**: a versão sorteada deixava o receptor surdo durante a própria fala.
+**Transmissor (`codigo/tx.c`):** o TIM3 gera ciclos de 8 tiques a 72 MHz. Um ciclo de 5 tiques adianta a fase em 45° em 27 MHz. O TIM2 zera o TIM3 a cada intervalo: 112 tiques = 9 MHz parado; 101, 109, 117, 125 ou 133 = um ciclo de 5 no meio. O DMA entrega os intervalos ao TIM2, e `tx_gera` os calcula em inteiros, sem erro acumulado. A troca de fase deve ser **regular, sem sorteio**: a versão sorteada deixava o receptor surdo durante a própria fala.
 
 ## 4. Receptor em C (`codigo/`)
 
@@ -74,7 +74,24 @@ C99, só inteiros, sem biblioteca nem malloc. O mesmo arquivo compila no PC e no
 
 **Pacote:** sobe | sobe | desce | tamanho | dados (até 24 símbolos de 7 bits) | CRC de 14 bits em 2 símbolos. Código Gray em tudo depois do preâmbulo.
 
-**Uso na Blue Pill (estimado em emulador, sem o atraso da flash):** 47% do processador procurando, 26% recebendo; 9,5 KB dos 20 KB de RAM; 4,5 KB dos 64 KB de flash.
+**Uso na Blue Pill (estimado por contagem de instruções, sem o atraso da flash):** procurando, 47% do processador; recebendo, 26%; falando, 45% para gerar o sinal, mais 6,5% da gravação do ADC. O programa de teste completo ocupa 15,3 KB dos 20 KB de RAM (com 2 KB de pilha) e cerca de 9 KB dos 64 KB de flash.
+
+### Programa da Blue Pill (`firmware/`)
+
+- Projeto do STM32CubeIDE, sem HAL: `Src/placa.c` mexe direto nos registradores. Compila sem erros no CubeIDE 1.16.
+- TIM2 e TIM3 (fala e oscilador), ADC1 com DMA1 canal 1 (640 amostras por interrupção), DMA1 canal 2 (intervalos do TIM2), USART1 a 115200 em PA9 e PA10, LED no PC13.
+- `Src/main.c` é só um teste: cada módulo responde meio segundo depois de ouvir o outro. Não é o protocolo do token.
+- O comando `s` mostra o tempo real gasto pelo processador. É o primeiro número a conferir na placa.
+
+**Testes feitos, todos sem placa:**
+
+| Teste | Resultado |
+|---|---|
+| `tx.c` → canal com ruído → `radio.c`, 400 pacotes por distância, cristais até ±40 ppm | 400 a 30, 80 e 150 m; 387 a 175 m (chirp ideal: 392); 373 a 185 m (ideal: 376) |
+| Erro de fase da fala | 2,4° (desvio padrão) |
+| Dois módulos emulados com o programa compilado, 3,8 s cada, a 40, 80 e 150 m | 5 de 5 pacotes em cada distância, nos dois sentidos |
+
+O emulador usa um modelo dos periféricos escrito a partir do manual. A ligação TIM2 → TIM3 e o tempo real do processador só se confirmam na placa.
 
 Teste no PC:
 
@@ -93,10 +110,11 @@ Teste no PC:
 
 Gráfico: `graficos/alcance.png`.
 
-- **Ganho do receptor:** 268 vezes sem a placa e 265 com ela (hFE 300). Com os parasitas estimados pela metade ou em dobro, 340 e 234.
-- **hFE 200:** 231 vezes sem a placa e 248 com ela.
-- **Junção de L2 com a antena:** 0,5 pF a mais ao terra derruba o ganho de 265 para 39 vezes; 1 pF, para 19; 2 pF, para 10. Ajustando L2 de novo com 2 pF, volta a 158 (`graficos/simulacao_placa.png`).
+- **Ganho do receptor:** 268 vezes sem a placa e 293 com ela (hFE 300). Com os parasitas estimados pela metade ou em dobro, 305 e 268.
+- **hFE 200:** 231 vezes sem a placa e 268 com ela.
+- **Junção de L2 com a antena:** 0,5 pF a mais ao terra derruba o ganho de 293 para 36 vezes; 1 pF, para 23; 2 pF, para 12. Ajustando L2 de novo com 2 pF, volta a 170 (`graficos/simulacao_placa.png`).
 - **Corrente em 27 MHz na antena:** 4,0 mA sem a placa e 3,7 mA com ela. É a mesma de antes, porque quem alimenta a antena é o PA6. Por isso o campo não foi recalculado: a 3 m, cerca de 1.800 µV/m no canal e até 234 fora dele. Limites usados: 10.000 e 500 (Ato Anatel 14448/2017, lido só em trechos).
+- **Fios até a Blue Pill (8 cm):** com a barra de 20 pinos o G fica longe do PA6, e a ondulação rápida no PA0 sobe de 0,26 para 1,08 V pico a pico (PA0 entre 1,70 e 2,79 V; não corta). Com os 5 fios juntos, como fita, na ordem PA6, G, 3.3, G, PA0, cai para 0,52 V e o ganho fica em 271. Com 1 kΩ em série no PA0 e 150 pF ao G, junto da Blue Pill, cai para 0,27 V (ganho 221); com os dois, 0,21 V (ganho 257). Esse filtro **não faz parte do circuito**, por decisão do Victor; fica como recurso se o PA0 vier sujo na bancada. Simulado em `simulacoes/fios_bluepill.py`.
 - **Oscilação:** nenhuma com o PA6 parado, nem com os parasitas em dobro.
 - **Pacote inteiro atravessando o circuito (ngspice) e lido pelo código C:** 50 de 50 certos a 30 m e 50 de 50 a 80 m, sem os parasitas da placa (`graficos/pacote_80m.png`).
 - **Tempo para voltar a ouvir depois de falar:** 0,9 ms (`graficos/fala_ouve.png`).
@@ -130,16 +148,16 @@ Simulado em Python (`historico/simulacoes/disc/tok.py`), **ainda não escrito em
 
 - Placa furada de ilhas separadas, 24 × 18 furos de 2,54 mm, com as ligações por fio só no lado da solda. A Blue Pill fica fora da placa, e o canto do LED de sinal está só reservado.
 - `mapa.py` é a fonte de tudo: posições, redes e a conferência com o esquema. Ele gera `lado_pecas.png` e `lado_solda.png`.
-- Fios até a Blue Pill: PA6 no N7 com terra no N8; 3V3 no A23 com terra no A24; PA0 no G23 com terra no H23. L2 sai do E5.
+- **Barra para a Blue Pill:** uma fileira de 20 furos na linha R (R1 a R20), na mesma ordem e no mesmo passo da fileira da Blue Pill que tem o PA0 (VB no R1, último G no R20). Só 5 pinos são usados: PA0 no R5, PA6 no R11, 3.3 no R18 e G no R19 e no R20. Vista pelo lado das peças: VB à esquerda, G à direita. Clones podem ter outra ordem: conferir os nomes. L2 sai do E20.
 - `gera_kicad.py` gera `kicad/radio27.kicad_pcb` a partir do mapa e **apaga** o que tiver sido editado à mão no KiCad. `confere_kicad.py` confere as ligações.
-- Conferência no KiCad: nenhuma ligação faltando, nenhum curto. Sobram 15 avisos de peças próximas, a conferir com as peças na mão, e avisos de texto sobreposto.
+- Conferência no KiCad: nenhuma ligação faltando, nenhum curto. Sobram 8 avisos de peças próximas (R5 com R6 e C6 com Q2 são os mais novos), a conferir com as peças na mão, avisos de texto sobreposto e 1 de trilha sem fim: é o GND no furo L2, deixado de propósito para o LED.
 
 ## 8. O que falta
 
-1. Parte da Blue Pill: ADC a 9 MHz com DMA circular no PA0, TIM3 no PA6, relógio a 72 MHz.
-2. Transmissor em C comandando a fase do PA6.
-3. Protocolo do token em C.
-4. Descartar picos das faíscas do motor.
+1. Gravar a Blue Pill e conferir: 9 MHz no PA6, `m` com média perto de 2,25 V e `s` sem atrasos.
+2. Protocolo do token em C.
+3. Descartar picos das faíscas do motor.
+4. Parar o motor quando o sinal sumir (failsafe).
 5. Montar e medir: ruído do próprio PA6 (não simulado, pode reduzir o alcance), ruído real com ninguém falando, sintonia da antena.
 6. Opcional: mais chirps no preâmbulo, para achar pacotes fracos.
 
@@ -162,9 +180,10 @@ Simulado em Python (`historico/simulacoes/disc/tok.py`), **ainda não escrito em
 
 ## 11. Pastas
 
-- `codigo/`: receptor em C, gerador das tabelas e amostras de teste.
+- `codigo/`: receptor (`radio.c`) e transmissor (`tx.c`) em C, gerador das tabelas e amostras de teste.
+- `firmware/`: projeto do STM32CubeIDE e `teste_emulador.py`, com dois módulos emulados conversando.
 - `esquemas/`: o esquema atual e o script que o desenha (precisa do schemdraw).
-- `placa/`: mapa da placa de ilhas e projeto do KiCad 6.
+- `placa/`: `mapa.py` (a fonte), os desenhos dos dois lados, os scripts do KiCad e, em `kicad/`, o projeto que se abre no KiCad 6.
 - `simulacoes/`: simulações do circuito atual. Usam numpy, matplotlib, gcc e o ngspice que vem com o KiCad 6.
 - `graficos/`: resultados do circuito atual.
 - `historico/`: esquemas, gráficos e scripts das versões antigas (5 V, 84 kHz, outras faixas). Alguns scripts têm caminhos fixos (`/home/claude/t`). Não usar para montar.
@@ -172,10 +191,14 @@ Simulado em Python (`historico/simulacoes/disc/tok.py`), **ainda não escrito em
 Para refazer as simulações, dentro de `simulacoes/` e com uma pasta temporária `T`:
 
     python circuito.py T          # ganho e parasitas, uns 10 a 15 minutos
+    python fios_bluepill.py feixe T   # fios até a Blue Pill (rc, feixe ou feixe_rc), uns 2 minutos
     python pacote.py T 30         # pacote inteiro, 10 minutos ou mais por distância
     python pacote.py T 80
     python confere_pacote.py T    # passa os pacotes pelo código C
     python fala_ouve.py T
     python led.py T
     python alcance.py T
+    python tx_rx.py T             # fala do tx.c lida pelo radio.c, cerca de 1 minuto
     python graficos.py T
+
+Dentro de `firmware/`, com o programa já compilado: `python teste_emulador.py Debug/radio27.elf 80 4` (precisa do unicorn).

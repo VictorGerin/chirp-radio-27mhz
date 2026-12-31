@@ -12,10 +12,11 @@ G = 267
 def compila():
     pasta = os.path.join(AQUI, "saida"); os.makedirs(pasta, exist_ok=True)
     lib, fonte = os.path.join(pasta, "libradio.dll" if os.name == "nt" else "libradio.so"), os.path.join(AQUI, "..", "codigo", "radio.c")
-    if not os.path.exists(lib) or os.path.getmtime(lib) < os.path.getmtime(fonte):
+    fontes = [fonte, fonte.replace("radio.c", "tx.c")]
+    if not os.path.exists(lib) or os.path.getmtime(lib) < max(map(os.path.getmtime, fontes)):
         amb = {k: v for k, v in os.environ.items() if k != "C_INCLUDE_PATH"}
         gcc = shutil.which("gcc"); amb["PATH"] = os.path.dirname(gcc) + os.pathsep + amb["PATH"]   # as DLLs do proprio gcc primeiro
-        subprocess.run([gcc, "-std=c99", "-O2", "-shared", "-static-libgcc", "-o", lib, fonte], check=True, env=amb)
+        subprocess.run([gcc, "-std=c99", "-O2", "-shared", "-static-libgcc", "-o", lib, *fontes], check=True, env=amb)
     return lib
 
 

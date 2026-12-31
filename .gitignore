@@ -8,6 +8,9 @@
 *.so
 codigo/receptor
 build/
+firmware/Debug/
+firmware/Release/
+firmware/.settings/
 
 # Python
 __pycache__/
@@ -18,3 +21,8 @@ __pycache__/
 
 # Saidas das simulacoes
 simulacoes/saida/
+
+# Arquivos pessoais e backups do KiCad
+*.kicad_prl
+fp-info-cache
+*-backups/

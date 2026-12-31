@@ -151,6 +151,9 @@ static int tem(const radio_t *r, uint32_t t0)            /* a janela inteira ja 
 
 static void rebusca(radio_t *r, uint32_t t) { r->estado = BUSCA; r->t = t; }
 
+void radio_recomeca(radio_t *r) { rebusca(r, r->escrito + 80 + MEIO); }
+int  radio_ocupado(const radio_t *r) { return r->estado != BUSCA; }
+
 /* alarme falso: volta para logo depois dele, ate onde a memoria alcanca */
 static void desiste(radio_t *r)
 {

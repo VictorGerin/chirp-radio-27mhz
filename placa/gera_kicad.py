@@ -16,9 +16,9 @@ PASSO, X0, Y0 = 2.54, 50.8, 50.8  # furo A1 em (50,8; 50,8) mm
 # le so os dados de mapa.py, sem executar o desenho
 dados = {}
 for no in ast.parse(open(os.path.join(AQUI, "mapa.py"), encoding="utf-8").read()).body:
-    if isinstance(no, ast.Assign) and getattr(no.targets[0], "id", "") in ("P", "FIOS", "T"):
+    if isinstance(no, ast.Assign) and getattr(no.targets[0], "id", "") in ("P", "FIOS", "T", "BARRA"):
         dados[no.targets[0].id] = ast.literal_eval(no.value)
-P, FIOS, T = dados["P"], dados["FIOS"], dados["T"]
+P, FIOS, T, BARRA = dados["P"], dados["FIOS"], dados["T"], dados["BARRA"]
 
 
 def mm(x, y):
@@ -63,7 +63,8 @@ MOD = {"R": ("Resistor_THT", "R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal"
        "Q": ("Package_TO_SOT_THT", "TO-92_Inline_Wide"),
        "L": ("Resistor_THT", "R_Axial_DIN0207_L6.3mm_D2.5mm_P7.62mm_Horizontal"),
        "C9": ("Capacitor_THT", "CP_Radial_D6.3mm_P2.50mm"),
-       "FIO": ("Connector_PinHeader_2.54mm", "PinHeader_1x01_P2.54mm_Vertical")}
+       "FIO": ("Connector_PinHeader_2.54mm", "PinHeader_1x01_P2.54mm_Vertical"),
+       "BARRA": ("Connector_PinHeader_2.54mm", "PinHeader_1x20_P2.54mm_Vertical")}
 PINO = {"+": "1", "-": "2", "C": "1", "B": "2", "E": "3"}  # BC546: 1=C 2=B 3=E
 
 
@@ -88,8 +89,12 @@ def poe(ref, valor, terminais, tipo):
         s = alvo[p.GetNumber()]
         p.SetPosition(furo(s))  # encaixa exatamente no furo da placa
         p.SetLocalCoord()
-        p.SetNet(rede_de(s))
-    if tipo == "FIO":
+        if (int(s[1:]) - 1, ord(s[0]) - 65) in dono:   # pino sem uso da barra fica sem rede
+            p.SetNet(rede_de(s))
+    if len(terminais) == 2:                                   # nome no meio da peca, para nao cair sobre a vizinha
+        q = [p.GetPosition() for p in f.Pads()]
+        f.Reference().SetPosition(k.wxPoint((q[0].x + q[1].x) // 2, (q[0].y + q[1].y) // 2))
+    if tipo in ("FIO", "BARRA"):
         f.Value().SetVisible(False)
         f.Reference().SetVisible(False)
     return f
@@ -97,8 +102,8 @@ def poe(ref, valor, terminais, tipo):
 
 for ref, (valor, terminais) in P.items():
     poe(ref, valor, terminais, "C9" if ref == "C9" else ref[0])
-for ref, s in FIOS.items():
-    poe("FIO_" + ref, ref, {"1": s}, "FIO")
+poe("FIO_L2", "L2", {"1": FIOS["L2"]}, "FIO")
+poe("BLUE_PILL", "fileira PA0-PA6-3.3-G", {str(i + 1): f"R{1 + i}" for i in range(20)}, "BARRA")
 
 
 def forma(tipo, camada, a, c, larg):
@@ -122,13 +127,13 @@ def texto(t, p, camada, tam=1.2):
 
 
 W, H = X0 + 23 * PASSO, Y0 + 17 * PASSO
-forma(k.SHAPE_T_RECT, k.Edge_Cuts, mm(X0 - 3, Y0 - 3), mm(W + 3, H + 3), .1)
-forma(k.SHAPE_T_RECT, k.Dwgs_User, mm(X0 + 8.6 * PASSO, Y0 + 10.6 * PASSO), mm(W + 1.1, H + 1.1), .15)
-for t, x, y in (("PA6", 6.8, 15.1), ("GND", 8.2, 15.1), ("L2", 5.9, 5), ("3V3", 22.9, .2), ("GND", 24.1, .2), ("PA0", 23, 6), ("GND", 22.1, 9.3)):
+forma(k.SHAPE_T_RECT, k.Edge_Cuts, mm(X0 - 3, Y0 - 3), mm(W + 3, H + 4), .1)
+forma(k.SHAPE_T_RECT, k.Dwgs_User, mm(X0 + 1.6 * PASSO, Y0 + 10.55 * PASSO), mm(X0 + 15.4 * PASSO, Y0 + 15.45 * PASSO), .15)
+for t, x, y in [("L2", 20.9, 5)] + [(n, 1 + i, 18.95) for i, n in enumerate(BARRA)]:
     texto(t, mm(X0 + (x - 1) * PASSO, Y0 + (y - 1) * PASSO), k.F_SilkS, .8)   # nome de cada fio, ao lado do furo
-texto("Reservado para o LED de sinal", mm(X0 + 16 * PASSO, Y0 + 14 * PASSO), k.Dwgs_User, 1.5)
+texto("Reservado para o LED de sinal", mm(X0 + 8.5 * PASSO, Y0 + 13 * PASSO), k.Dwgs_User, 1.3)
 # contorno da bobina L1: 9 mm de diametro, 6 mm de comprimento
-forma(k.SHAPE_T_RECT, k.Dwgs_User, mm(X0 + .2 * PASSO, Y0 + 5.3 * PASSO), mm(X0 + 3.8 * PASSO, Y0 + 7.7 * PASSO), .2)
+forma(k.SHAPE_T_RECT, k.Dwgs_User, mm(X0 + 19.2 * PASSO, Y0 + 5.3 * PASSO), mm(X0 + 22.8 * PASSO, Y0 + 7.7 * PASSO), .2)
 for x in range(24):  # os furos da placa, so como guia
     texto(str(x + 1), mm(X0 + x * PASSO, Y0 - 4.5), k.Dwgs_User, 1)
     for y in range(18):

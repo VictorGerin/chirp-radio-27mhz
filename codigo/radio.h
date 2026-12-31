@@ -52,6 +52,10 @@ void radio_inicia(radio_t *r);
 void radio_adc(radio_t *r, const volatile uint16_t *adc, int n);
 /* chamada no laco principal; devolve 1 quando *p tem um pacote com CRC certo */
 int  radio_processa(radio_t *r, pacote_t *p);
+/* depois de falar: esquece o que ouviu de si mesmo e volta a procurar dali a 1 ms */
+void radio_recomeca(radio_t *r);
+/* 1 = ha um pacote chegando, nao e hora de falar */
+int  radio_ocupado(const radio_t *r);
 
 /* transmissao: devolve quantos chirps mandar; tipo[i] = +1 sobe, -1 desce */
 int  pacote_monta(const uint8_t *dados, int n, uint8_t *simb, int8_t *tipo);
