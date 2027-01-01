@@ -1,6 +1,7 @@
 """Dois modulos emulados (Cortex-M3) rodando o firmware compilado e conversando por um canal com ruido.
 
-Uso: python teste_emulador.py radio27.elf [distancia_m] [segundos]
+Uso: python teste_emulador.py radio27.elf [distancia_m] [segundos] [comandos]
+comandos: letras digitadas na serial do modulo A aos 40 ms; ms = mede e estado, g = pacote grande
 Precisa: pip install unicorn numpy scipy, e o arm-none-eabi-gcc no PATH.
 
 O Unicorn executa so as instrucoes. Os perifericos sao um modelo simples escrito a partir do manual RM0008.
@@ -319,7 +320,7 @@ def confere_registradores(m):
     print("registradores:", len(esperado), "conferidos")
 
 
-def conversa(elf, distancia, segundos):
+def conversa(elf, distancia, segundos, comandos):
     amplitude = sinal_na_antena(distancia) * GANHO
     print(f"{distancia} m, sinal de {amplitude * 1e3:.2f} mV no PA0, {segundos} s")
     a, b = Modulo(elf, 1111), Modulo(elf, 2222)
@@ -335,7 +336,12 @@ def conversa(elf, distancia, segundos):
         b.recebe(para_b)
         if k == 40:
             confere_registradores(a)
-            a.digitado = list("ms")  # comandos: mede e estado
+            a.digitado = list(comandos)
+    a.digitado, b.digitado = ["s"], ["s"]  # estado no fim
+    for _ in range(40):
+        for m in (a, b):
+            m.avanca()
+            m.recebe(le_adc(np.zeros(AMOSTRAS), sorteio))
     for nome, m in (("A", a), ("B", b)):
         print(f"--- {nome}: falou {m.falas} vezes\n" + m.texto.replace("\r", ""))
 
@@ -345,4 +351,5 @@ if __name__ == "__main__":
         sys.argv[1],
         distancia=int(sys.argv[2]) if len(sys.argv) > 2 else 80,
         segundos=float(sys.argv[3]) if len(sys.argv) > 3 else 4,
+        comandos=sys.argv[4] if len(sys.argv) > 4 else "ms",
     )

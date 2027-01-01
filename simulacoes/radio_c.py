@@ -14,11 +14,14 @@ from collections import namedtuple
 
 import numpy as np
 
+from sinal import NPOS, SF
+
 AQUI = os.path.dirname(os.path.abspath(__file__))
 CODIGO = os.path.join(AQUI, "..", "codigo")
-FONTES = [os.path.join(CODIGO, nome) for nome in ("radio.c", "pacote.c", "tx.c")]
-MAX_DADOS = 24
-MAX_CHIRPS = 3 + 1 + MAX_DADOS + 2
+FONTES = [os.path.join(CODIGO, nome) for nome in ("radio.c", "pacote.c", "reed_solomon.c", "tx.c")]
+MAX_DADOS = NPOS - 1
+MAX_QUADRO = 3 + MAX_DADOS + 2 + 8
+MAX_CHIRPS = 3 + MAX_QUADRO
 BLOCO_DMA = 640  # amostras que o DMA entrega por vez
 FALTA_SINAL, FEZ_PASSO, TEM_PACOTE = range(3)  # radio_passo_t, em radio.h
 
@@ -27,7 +30,7 @@ def compila():
     """Compila a biblioteca em saida/, se o codigo mudou desde a ultima vez."""
     pasta = os.path.join(AQUI, "saida")
     os.makedirs(pasta, exist_ok=True)
-    lib = os.path.join(pasta, "libradio.dll" if os.name == "nt" else "libradio.so")
+    lib = os.path.join(pasta, f"libradio_sf{SF}" + (".dll" if os.name == "nt" else ".so"))
     mudou = max(os.path.getmtime(f) for f in FONTES + glob.glob(os.path.join(CODIGO, "*.h")))
     if os.path.exists(lib) and os.path.getmtime(lib) >= mudou:
         return lib
@@ -35,7 +38,7 @@ def compila():
     assert gcc, "gcc nao encontrado no PATH"
     ambiente = {k: v for k, v in os.environ.items() if k != "C_INCLUDE_PATH"}
     ambiente["PATH"] = os.path.dirname(gcc) + os.pathsep + ambiente["PATH"]  # as DLLs do proprio gcc primeiro
-    opcoes = ["-std=c99", "-O2", "-shared", "-fPIC", "-static-libgcc"]
+    opcoes = ["-std=c99", f"-DSF={SF}", "-O2", "-shared", "-fPIC", "-static-libgcc"]
     subprocess.run([gcc, *opcoes, "-o", lib, *FONTES], check=True, env=ambiente)
     return lib
 
@@ -51,6 +54,7 @@ class PacoteC(C.Structure):
         ("sinal_q16", C.c_int32),
         ("relacao", C.c_int32),
         ("inicio", C.c_uint32),
+        ("consertados", C.c_uint8),
     ]
 
 
@@ -61,15 +65,15 @@ class RadioC(C.Structure):
         ("escrito", C.c_uint32),
         ("t", C.c_uint32),
         ("t_volta", C.c_uint32),
-        ("inicio_q8", C.c_uint32),
+        ("inicio_q8", C.c_uint64),
         ("passo_q8", C.c_int32),
         ("desvio_q16", C.c_int32),
         ("corr_q16", C.c_int32),
         ("estado", C.c_uint8),
-        ("conta", C.c_uint8),
-        ("total", C.c_uint8),
         ("fracos", C.c_uint8),
-        ("simb", C.c_uint8 * (1 + MAX_DADOS + 2)),
+        ("conta", C.c_uint16),
+        ("total", C.c_uint16),
+        ("quadro", C.c_uint8 * MAX_QUADRO),
         ("relacao", C.c_int32),
         ("soma_pico", C.c_int64),
         ("e_ref", C.c_uint64),
@@ -77,8 +81,9 @@ class RadioC(C.Structure):
         ("cont_crc_ruim", C.c_uint32),
         ("cont_ok", C.c_uint32),
         ("cont_atraso", C.c_uint32),
-        ("x", C.c_int32 * 128),
-        ("y", C.c_int32 * 128),
+        ("cont_consertados", C.c_uint32),
+        ("x", C.c_int32 * NPOS),
+        ("y", C.c_int32 * NPOS),
     ]
 
 
@@ -89,9 +94,9 @@ class TxC(C.Structure):
         ("passo", C.c_int32),
         ("resta", C.c_int32),
         ("tiques", C.c_int32),
-        ("n", C.c_uint8),
-        ("chirp", C.c_uint8),
-        ("amostra", C.c_uint8),
+        ("n", C.c_uint16),
+        ("chirp", C.c_uint16),
+        ("amostra", C.c_uint16),
     ]
 
 
@@ -100,13 +105,13 @@ VETOR_U16 = np.ctypeslib.ndpointer(np.uint16)
 LIB.radio_adc.argtypes = [C.c_void_p, VETOR_U16, C.c_int]
 LIB.radio_processa.argtypes = [C.c_void_p, C.POINTER(PacoteC)]
 LIB.tx_gera.argtypes = [C.c_void_p, VETOR_U16, C.c_int]
-assert C.sizeof(RadioC) == 9496, "radio_t mudou em radio.h: atualize RadioC"
+assert C.sizeof(RadioC) == {7: 9624, 8: 10776}[SF], "radio_t mudou em radio.h: atualize RadioC"
 
 # ---------- transmissao ----------
 
 
 def monta(dados):
-    """Dados de 7 bits -> (posicao, tipo) de cada chirp; tipo +1 sobe, -1 desce."""
+    """Dados de SF bits -> (posicao, tipo) de cada chirp; tipo +1 sobe, -1 desce."""
     posicoes, tipos = (C.c_uint8 * MAX_CHIRPS)(), (C.c_int8 * MAX_CHIRPS)()
     n = LIB.pacote_monta(bytes(dados), len(dados), posicoes, tipos)
     return list(posicoes[:n]), list(tipos[:n])
@@ -128,8 +133,8 @@ def intervalos(posicoes, tipos, por_vez=128):
 
 # ---------- recepcao ----------
 
-# desvio em posicoes; sinal em volts no PA0; inicio em passos de 8 amostras
-Pacote = namedtuple("Pacote", "dados desvio sinal relacao inicio")
+# consertados = simbolos que o Reed-Solomon corrigiu; desvio em posicoes; sinal em volts no PA0; inicio em passos de 8 amostras
+Pacote = namedtuple("Pacote", "dados desvio sinal relacao inicio consertados")
 
 
 class Receptor:
@@ -148,6 +153,8 @@ class Receptor:
                 if passo == TEM_PACOTE:
                     dados = bytes(p.dados[: p.n])
                     pacotes.append(
-                        Pacote(dados, p.desvio_q16 / 65536, p.sinal_q16 / 65536, p.relacao, p.inicio)
+                        Pacote(
+                            dados, p.desvio_q16 / 65536, p.sinal_q16 / 65536, p.relacao, p.inicio, p.consertados
+                        )
                     )
         return pacotes

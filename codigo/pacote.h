@@ -1,26 +1,42 @@
 /* Formato do pacote: o que vai em cada chirp. Usado por quem fala e por quem ouve.
  *
- *   sobe | sobe | desce | tamanho | dados (0 a 24) | CRC | CRC
- *   \___ preambulo ___/   \_________ quadro: 7 bits por chirp _________/
+ *   sobe | sobe | desce | tamanho x3 | dados | CRC x2 | correcao x4 (ou x8)
+ *   \___ preambulo ___/   \__________________ quadro _____________________/
+ *
+ * Cada chirp do quadro leva um simbolo de SF bits: o valor e a propria posicao do chirp.
+ *   tamanho    repetido 3 vezes: vale a maioria. Cada copia vai SALTO posicoes adiante da
+ *              anterior: assim 2 chirps iguais seguidos sao sempre um preambulo
+ *   CRC        confere tudo no fim, depois da correcao
+ *   correcao   Reed-Solomon sobre dados + CRC: conserta 2 simbolos errados por bloco
+ * Pacote grande vai em 2 blocos intercalados, com 4 simbolos de correcao cada um.
  */
 #ifndef PACOTE_H
 #define PACOTE_H
 #include <stdint.h>
 
-#define SF          7
-#define NPOS        (1 << SF)      /* 128 posicoes por simbolo                    */
-#define MAX_DADOS   24             /* simbolos de dados por pacote                */
+#ifndef SF
+#define SF          8              /* bits por simbolo: 7 ou 8                    */
+#endif
+#if SF != 7 && SF != 8
+#error "SF precisa ser 7 ou 8"
+#endif
+#define NPOS        (1 << SF)      /* posicoes por simbolo: 128 ou 256            */
+#define MAX_DADOS   (NPOS - 1)     /* o maior numero que cabe no tamanho          */
 #define N_PREAMBULO 3              /* sobe, sobe, desce                           */
+#define N_TAMANHO   3
+#define SALTO       (NPOS / 3)     /* entre uma copia do tamanho e a proxima      */
 #define N_CRC       2
-#define MAX_QUADRO  (1 + MAX_DADOS + N_CRC)           /* tamanho + dados + CRC    */
+#define N_CORRECAO  4              /* por bloco                                   */
+#define MAX_QUADRO  (N_TAMANHO + MAX_DADOS + N_CRC + 2 * N_CORRECAO)
 #define MAX_CHIRPS  (N_PREAMBULO + MAX_QUADRO)
 
 /* Transmissao: devolve quantos chirps mandar, ou 0 se n > MAX_DADOS.
  * simb[i] = posicao inicial do chirp; tipo[i] = +1 sobe, -1 desce. */
-int     pacote_monta(const uint8_t *dados, int n, uint8_t *simb, int8_t *tipo);
+int pacote_monta(const uint8_t *dados, int n, uint8_t *simb, int8_t *tipo);
 
-/* Recepcao: posicao medida pela FFT -> os 7 bits que ela representa */
-uint8_t pacote_valor(int posicao);
-/* quadro[0] = quantos simbolos de dados; devolve 1 se o CRC do fim confere */
-int     pacote_crc_certo(const uint8_t *quadro);
+/* Recepcao. Os dados estao em quadro[N_TAMANHO] em diante. */
+int pacote_tamanho(const uint8_t *quadro);   /* dos 3 primeiros simbolos; -1 = os 3 diferentes */
+int pacote_quadro(int n);                    /* simbolos do quadro que leva n dados */
+/* conserta o que der; devolve quantos simbolos estavam errados, ou -1 se o CRC nao confere */
+int pacote_confere(uint8_t *quadro, int n);
 #endif

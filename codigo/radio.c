@@ -1,7 +1,7 @@
 /* Receptor, na ordem em que o sinal passa:
  *   1. radio_adc     ADC -> I e Q -> soma de 8            (na interrupcao)
- *   2. radio_janela  FIR + chirp inverso, 128 amostras    (daqui em diante, no laco principal)
- *   3. fft128, acha_pico, fracao                          onde esta o simbolo
+ *   2. radio_janela  FIR + chirp inverso, NPOS amostras   (daqui em diante, no laco principal)
+ *   3. radio_fft, acha_pico, fracao                       onde esta o simbolo
  *   4. busca -> confirma -> le_dados                      uma funcao por estado */
 #include "radio.h"
 #include "tabelas.h"
@@ -10,17 +10,19 @@ enum { BUSCA, CONFIRMA, DADOS };
 
 #define LIM_SOBE   9               /* pico do preambulo / media das outras barras     */
 #define LIM_DESCE  8
-#define MAX_DESVIO 12              /* cristais: ate 12 posicoes = 55 ppm de diferenca */
+#define MAX_DESVIO (12 << (SF - 7))/* posicoes: cristais com ate 55 ppm de diferenca  */
 #define MAX_ESPERA 4               /* simbolos a esperar pelo chirp que desce         */
-#define MAX_FRACOS 2               /* simbolos seguidos sem forca antes de desistir   */
+#define MAX_FRACOS 4               /* simbolos seguidos sem sinal antes de desistir   */
 #define MEIO       (FIR_N / 2)
 #define MASC       (ANEL - 1)
 #define SIMB_Q8    (PASSOS_SIMB << 8)
 #define RAIZ2_Q14  23170           /* 1,4142 em Q14 */
 
 static inline int32_t mulq15(int32_t a, int32_t c) { return (int32_t)(((int64_t)a * c) >> 15); }
-static inline int32_t cosseno(uint32_t f) { return cos256[f & 255]; }         /* 256 = uma volta */
-static inline int32_t seno(uint32_t f)    { return cos256[(f - 64) & 255]; }
+/* angulos: uma volta inteira = 2^32 */
+#define MEIA_CASA  (1u << (31 - COS_BITS))               /* para arredondar o angulo ate a tabela */
+static inline int32_t cosseno(uint32_t angulo) { return tab_cos[angulo >> (32 - COS_BITS)]; }
+static inline int32_t seno(uint32_t angulo)    { return cosseno(angulo - (1u << 30)); }
 
 /* ---------- 1. ADC -> I e Q -> soma de 8 ---------- */
 
@@ -75,7 +77,7 @@ void radio_adc(radio_t *r, const volatile uint16_t *adc, int n)
     r->escrito = passo;                                  /* so agora o laco principal ve os novos */
 }
 
-/* ---------- 2. FIR + chirp inverso, 128 saidas a partir do passo t0 ---------- */
+/* ---------- 2. FIR + chirp inverso, NPOS saidas a partir do passo t0 ---------- */
 
 static inline int32_t fir(const int16_t *x)
 {
@@ -86,13 +88,14 @@ static inline int32_t fir(const int16_t *x)
 
 void radio_janela(radio_t *r, uint32_t t0, int sobe, int32_t corr_q16)
 {
-    uint32_t giro = 0, dgiro = (uint32_t)corr_q16 << 9;  /* posicoes Q16 -> voltas por amostra Q32 */
+    /* 1 posicao de diferenca = 1/NPOS de volta por amostra */
+    uint32_t giro = 0, dgiro = (uint32_t)corr_q16 << (16 - SF);
     for (int n = 0; n < NPOS; n++) {
         uint32_t k = (t0 + (uint32_t)(n * DECIM2) - MEIO) & MASC;
         int32_t i = fir(&r->re[k]), q = fir(&r->im[k]);
-        /* fase do chirp base = (n*n - 128n)/256 de volta: cai exata na tabela */
-        uint32_t chirp = (uint32_t)(n * n - NPOS * n) << 24;
-        uint32_t f = ((sobe ? chirp : 0u - chirp) + giro + (1u << 23)) >> 24;
+        /* fase do chirp base = (n*n - NPOS*n) / (2*NPOS) de volta: cai exata na tabela */
+        uint32_t chirp = (uint32_t)(n * n - NPOS * n) << (31 - SF);
+        uint32_t f = (sobe ? chirp : 0u - chirp) + giro + MEIA_CASA;
         int32_t c = cosseno(f), s = seno(f);
         r->x[n] = mulq15(i, c) + mulq15(q, s);           /* vezes exp(-j fase) */
         r->y[n] = mulq15(q, c) - mulq15(i, s);
@@ -104,8 +107,8 @@ void radio_janela(radio_t *r, uint32_t t0, int sobe, int32_t corr_q16)
 
 static inline void troca(int32_t *a, int32_t *b) { int32_t t = *a; *a = *b; *b = t; }
 
-/* 128 pontos, 32 bits, sem divisao: cresce no maximo 7 bits */
-void fft128(int32_t *x, int32_t *y)
+/* NPOS pontos, 32 bits, sem divisao: cresce no maximo SF bits */
+void radio_fft(int32_t *x, int32_t *y)
 {
     for (int i = 1, j = 0; i < NPOS; i++) {              /* inverte a ordem dos bits */
         int b = NPOS >> 1;
@@ -116,9 +119,10 @@ void fft128(int32_t *x, int32_t *y)
             troca(&y[i], &y[j]);
         }
     }
-    for (int m = 1, passo = 128; m < NPOS; m <<= 1, passo >>= 1)
+    uint32_t giro = 1u << 31;                            /* meia volta dividida por m */
+    for (int m = 1; m < NPOS; m <<= 1, giro >>= 1)
         for (int k = 0; k < m; k++) {
-            int32_t c = cosseno((uint32_t)(k * passo)), s = seno((uint32_t)(k * passo));
+            int32_t c = cosseno((uint32_t)k * giro), s = seno((uint32_t)k * giro);
             for (int a = k; a < NPOS; a += 2 * m) {
                 int b = a + m;
                 int32_t u = x[b], v = y[b];
@@ -135,7 +139,7 @@ void fft128(int32_t *x, int32_t *y)
 }
 
 typedef struct {
-    int      pos;                  /* 0 a 127                                     */
+    int      pos;                  /* 0 a NPOS-1                                  */
     int32_t  relacao;              /* energia / media das outras barras           */
     uint64_t energia;
 } pico_t;
@@ -159,11 +163,11 @@ static pico_t acha_pico(const radio_t *r, int faixa)
     return p;
 }
 
-/* janela + FFT + pico: o chirp de 128 amostras que comeca no passo t0 */
+/* janela + FFT + pico: o chirp que comeca no passo t0 */
 static pico_t mede(radio_t *r, uint32_t t0, int sobe, int32_t corr_q16, int faixa)
 {
     radio_janela(r, t0, sobe, corr_q16);
-    fft128(r->x, r->y);
+    radio_fft(r->x, r->y);
     return acha_pico(r, faixa);
 }
 
@@ -183,7 +187,7 @@ static int32_t fracao(const radio_t *r, int k)
 
 /* ---------- contas de tempo e de energia ---------- */
 
-/* posicao 0 a 127 -> -63 a +64, em Q16 */
+/* posicao 0 a NPOS-1 -> de menos a mais NPOS/2, em Q16 */
 static int32_t com_sinal_q16(int k) { return (k > NPOS / 2 ? k - NPOS : k) * 65536; }
 
 /* 1 amostra do canal (= 1 posicao) sao 5 passos */
@@ -191,7 +195,9 @@ static int32_t passos_q8(int32_t amostras_q16) { return (amostras_q16 * DECIM2) 
 static int32_t amostras_q16(int32_t passos_q8) { return (int32_t)(((int64_t)passos_q8 * 256) / DECIM2); }
 
 /* a janela so comeca em passo inteiro: quanto ela ficou adiante do inicio calculado, Q8 */
-static int32_t arredondado_q8(const radio_t *r, uint32_t t0) { return (int32_t)(t0 << 8) - (int32_t)r->inicio_q8; }
+static int32_t arredondado_q8(const radio_t *r, uint32_t t0) { return (int32_t)((t0 << 8) - (uint32_t)r->inicio_q8); }
+
+static void adia(radio_t *r, int32_t q8) { r->inicio_q8 += (uint64_t)(int64_t)q8; }
 
 static int parecido(uint64_t a, uint64_t b) { return a < 6 * b && b < 6 * a; }
 
@@ -238,7 +244,8 @@ static void busca(radio_t *r, uint32_t t0)
     }
     /* supondo cristais iguais, o chirp comecou p.pos amostras antes desta janela */
     int32_t antes = (p.pos << 16) + fracao(r, p.pos);
-    r->inicio_q8 = (t0 << 8) - (uint32_t)passos_q8(antes) + SIMB_Q8;
+    r->inicio_q8 = (uint64_t)t0 << 8;
+    adia(r, SIMB_Q8 - passos_q8(antes));
     r->t_volta = t0 + PASSOS_SIMB / 2;
     r->e_ref = p.energia;
     r->conta = 0;
@@ -255,12 +262,13 @@ static void sincroniza(radio_t *r, uint32_t t0, const pico_t *desce)
 
     r->desvio_q16 = r->corr_q16 = desvio;
     r->relacao = desce->relacao;
-    /* quem tem cristal mais rapido manda chirp mais curto: 1 posicao = 4,6 partes por milhao */
+    /* Quem tem cristal mais rapido manda chirp mais curto. A conta e a mesma no SF7 e no SF8:
+     * 1 posicao vale metade dos ppm (2,3 em vez de 4,6), mas o simbolo dura o dobro. */
     r->passo_q8 = SIMB_Q8 - desvio / 86400;
-    r->inicio_q8 += (uint32_t)(SIMB_Q8 - passos_q8(atraso));
+    adia(r, SIMB_Q8 - passos_q8(atraso));
     r->e_ref = (desce->energia + r->e_ref) / 2;
     r->conta = 0;
-    r->total = 1;
+    r->total = N_TAMANHO;
     r->fracos = 0;
     r->soma_pico = 0;
     r->estado = DADOS;
@@ -281,21 +289,31 @@ static void confirma(radio_t *r, uint32_t t0)
         /* outro que sobe, visto inteiro: realinha por ele. O primeiro alarme pode ter
          * pegado so a pontinha do chirp, que mede mal a posicao. */
         int32_t antes = com_sinal_q16(sobe.pos) + fracao_sobe;
-        r->inicio_q8 += (uint32_t)(arredondado_q8(r, t0) - passos_q8(antes));
+        adia(r, arredondado_q8(r, t0) - passos_q8(antes));
         r->e_ref = sobe.energia;
+        r->conta = 0;                                    /* a espera pelo que desce recomeca */
     }
-    r->inicio_q8 += SIMB_Q8;
+    adia(r, SIMB_Q8);
     if (++r->conta >= MAX_ESPERA) desiste(r);
 }
 
-static void entrega(const radio_t *r, uint32_t t0, pacote_t *p)
+static void entrega(const radio_t *r, uint32_t t0, int n, int consertados, pacote_t *p)
 {
-    p->n = r->simb[0];
-    for (int i = 0; i < p->n; i++) p->dados[i] = r->simb[1 + i];
+    p->n = (uint8_t)n;
+    for (int i = 0; i < n; i++) p->dados[i] = r->quadro[N_TAMANHO + i];
+    p->consertados = (uint8_t)consertados;
     p->desvio_q16 = r->corr_q16;
     p->sinal_q16 = (int32_t)raiz((uint64_t)r->soma_pico / r->total);
     p->relacao = r->relacao;
     p->inicio = t0;
+}
+
+/* 2 chirps iguais seguidos: no tamanho nunca acontece, no preambulo sempre */
+static int repetiu(const radio_t *r)
+{
+    if (r->conta < 2) return 0;
+    int diferenca = (r->quadro[r->conta - 1] - r->quadro[r->conta - 2] + 1) & (NPOS - 1);
+    return diferenca <= 2;                               /* -1, 0 ou +1 posicao */
 }
 
 /* le um simbolo do quadro; devolve 1 se ele completou um pacote com CRC certo */
@@ -305,35 +323,44 @@ static int le_dados(radio_t *r, uint32_t t0, pacote_t *p)
     int32_t corr = r->corr_q16 + amostras_q16(arredondado_q8(r, t0));
     pico_t pico = mede(r, t0, 1, corr, NPOS);
 
-    /* forca muito diferente da do preambulo: travou em ruido ou o sinal sumiu */
-    r->fracos = parecido(pico.energia, r->e_ref) ? 0 : (uint8_t)(r->fracos + 1);
-    if (r->fracos && (r->conta == 0 || r->fracos > MAX_FRACOS)) {
+    /* forca muito diferente da do preambulo, ou pico que mal sai do ruido: um ou outro passa,
+     * porque a correcao conserta; varios seguidos sao alarme falso ou sinal que sumiu */
+    int forca_certa = parecido(pico.energia, r->e_ref);
+    r->fracos = forca_certa && pico.relacao >= LIM_DESCE ? 0 : (uint8_t)(r->fracos + 1);
+    if ((r->conta == 0 && !forca_certa) || r->fracos > MAX_FRACOS) {
         desiste(r);
         return 0;
     }
 
     r->corr_q16 += fracao(r, pico.pos) / 4;              /* rastreio: 1/4 do erro por simbolo */
-    r->soma_pico += (int64_t)(pico.energia >> 14);       /* divide por 128*128 */
+    r->soma_pico += (int64_t)(pico.energia >> (2 * SF)); /* divide por NPOS*NPOS */
     if (pico.relacao < r->relacao) r->relacao = pico.relacao;
-    r->inicio_q8 += (uint32_t)r->passo_q8;
-    r->simb[r->conta++] = pacote_valor(pico.pos);
+    adia(r, r->passo_q8);
+    r->quadro[r->conta++] = (uint8_t)pico.pos;
 
-    if (r->conta == 1) {                                 /* o primeiro diz o tamanho */
-        if (r->simb[0] > MAX_DADOS) {
+    if (r->conta <= N_TAMANHO && repetiu(r)) {           /* alarme falso, e um pacote comecando */
+        desiste(r);
+        return 0;
+    }
+    if (r->conta == N_TAMANHO) {                         /* ja da para saber o tamanho */
+        int n = pacote_tamanho(r->quadro);
+        if (n < 0) {                                     /* os 3 diferentes: alarme falso */
             desiste(r);
             return 0;
         }
-        r->total = (uint8_t)(1 + r->simb[0] + N_CRC);
+        r->total = (uint16_t)pacote_quadro(n);
     }
     if (r->conta < r->total) return 0;
 
-    volta_a_buscar(r, r->inicio_q8 >> 8);
-    if (!pacote_crc_certo(r->simb)) {
+    volta_a_buscar(r, (uint32_t)(r->inicio_q8 >> 8));
+    int n = pacote_tamanho(r->quadro), consertados = pacote_confere(r->quadro, n);
+    if (consertados < 0) {
         r->cont_crc_ruim++;
         return 0;
     }
-    entrega(r, t0, p);
+    entrega(r, t0, n, consertados, p);
     r->cont_ok++;
+    r->cont_consertados += (uint32_t)consertados;
     return 1;
 }
 
@@ -352,7 +379,7 @@ int radio_ocupado(const radio_t *r) { return r->estado != BUSCA; }
 
 radio_passo_t radio_processa(radio_t *r, pacote_t *p)
 {
-    uint32_t t0 = r->estado == BUSCA ? r->t : (r->inicio_q8 + 128) >> 8;
+    uint32_t t0 = r->estado == BUSCA ? r->t : (uint32_t)((r->inicio_q8 + 128) >> 8);
 
     /* ficou para tras: a memoria ja foi sobrescrita */
     if ((int32_t)(r->escrito - (t0 - MEIO)) > ANEL - 16) {

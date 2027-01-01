@@ -1,7 +1,7 @@
 """Gera os graficos de ../graficos a partir das simulacoes.
 
 Uso: python graficos.py PASTA_TEMP [placa pacote fala alcance led]
-Antes, na mesma PASTA_TEMP: circuito.py, pacote.py (30 e 80), fala_ouve.py, led.py e alcance.py.
+Antes, na mesma PASTA_TEMP: circuito.py, pacote.py (30 e 80), fala_ouve.py, led.py e alcance.py (com SF=7 e SF=8).
 O grafico do transmissor sai do proprio tx_rx.py.
 """
 
@@ -20,7 +20,7 @@ from confere_pacote import leituras, pa0_simulado
 from fala_ouve import FALA
 from fala_ouve import INICIO as INICIO_FALA
 from pacote import INICIO as INICIO_PACOTE
-from sinal import AMOSTRAS_CHIRP, AQUI, BW, FI, FS, TS, VCC
+from sinal import AMOSTRAS_CHIRP, AQUI, BW, FI, FS, NPOS, TS, VCC
 
 SAIDA = os.environ.get("GRAFICOS", os.path.join(AQUI, "..", "graficos"))
 AZUL, LARANJA, VERDE, CINZA = "#1f77b4", "#e6761c", "#2a9d4a", "#888888"
@@ -124,11 +124,11 @@ def fft_do_segundo_chirp(ax, t, z):
     u = np.arange(AMOSTRAS_CHIRP) / FS
     i0 = np.searchsorted(t, TS)
     sem_chirp = z[i0 : i0 + AMOSTRAS_CHIRP] * np.exp(-2j * np.pi * (BW / TS / 2 * u**2 - BW / 2 * u))
-    barras = np.abs(np.fft.fft(sem_chirp.reshape(128, 40).mean(1))) / 128
-    ax.stem(range(128), barras, basefmt=" ")
+    barras = np.abs(np.fft.fft(sem_chirp.reshape(NPOS, 40).mean(1))) / NPOS
+    ax.stem(range(NPOS), barras, basefmt=" ")
     ax.set(
         title="FFT do segundo chirp: pico na posição %d (cristais 15 ppm diferentes)" % barras.argmax(),
-        xlabel="posição (0 a 127)",
+        xlabel=f"posição (0 a {NPOS - 1})",
         ylabel="mV",
     )
 
@@ -209,21 +209,19 @@ def le_json(nome):
 
 
 def alcance():
-    perdas = le_json("alcance.json")
-    fig, ax = plt.subplots(figsize=(9, 5.5))
-    for (nome, por_distancia), cor in zip(perdas.items(), (AZUL, LARANJA)):
-        ax.plot([int(d) for d in por_distancia], list(por_distancia.values()), "o-", color=cor, label=nome)
-    normal = next(iter(perdas.values()))
-    for d, v in normal.items():
-        rotulo = ("%.2f%%" if v < 10 else "%.0f%%") % v
-        ax.annotate(rotulo, (int(d), v), xytext=(-4, 8), textcoords="offset points", ha="right", fontsize=9)
-    ax.set(
-        title="Pacotes perdidos em campo aberto, 3,3 V (2.000 por ponto, ruído estimado)",
-        xlabel="distância (m)",
-        ylabel="% perdidos",
-        ylim=(-3, 108),
-    )
-    ax.legend(loc="center left")
+    fig, eixos = plt.subplots(1, 2, figsize=(13, 5.5), sharey=True)
+    for sf, cor in ((7, LARANJA), (8, AZUL)):
+        for k, (nome, perdas) in enumerate(le_json(f"alcance_sf{sf}.json").items()):
+            palavras, correcao = nome.split(", ")
+            traco = "o-" if correcao.startswith("com") else "o:"
+            rotulo = f"SF{sf}, {correcao}" if k < 2 else f"SF{sf} ({palavras}), {correcao}"
+            eixos[k // 2].plot([int(d) for d in perdas], list(perdas.values()), traco, color=cor, label=rotulo)
+    eixos[0].set(title="Pacote de 7 palavras (2.000 por ponto)", ylabel="% perdidos", ylim=(-3, 108))
+    eixos[1].set(title="Pacote do tamanho máximo (300 por ponto)")
+    for ax in eixos:
+        ax.set_xlabel("distância (m)")
+        ax.legend(loc="upper left")
+    fig.suptitle("Pacotes perdidos em campo aberto, 3,3 V, ruído estimado", fontsize=13)
     salva(fig, "alcance.png")
 
 

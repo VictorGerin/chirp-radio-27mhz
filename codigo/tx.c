@@ -1,11 +1,11 @@
 #include "tx.h"
 #include "pacote.h"
 
-/* Uma troca de fase (1/8 de volta) vale 32 * TX_AMOSTRA unidades. Assim a frequencia de
+/* Uma troca de fase (1/8 de volta) vale NPOS/4 * TX_AMOSTRA unidades. Assim a frequencia de
  * cada amostra do chirp e um numero inteiro por tique, e a fase do chirp inteiro sai exata:
- * centro = 40 trocas por amostra = 1280; de ponta a ponta, 128 degraus de 2. */
-#define TROCA  (32 * TX_AMOSTRA)
-#define CENTRO (32 * 40)
+ * centro = 40 trocas por amostra; de ponta a ponta, NPOS degraus de 2. */
+#define TROCA  (NPOS / 4 * TX_AMOSTRA)
+#define CENTRO (NPOS / 4 * 40)
 
 /* avanco de fase por tique na amostra atual, isto e, a frequencia */
 static int32_t passo(const tx_t *t)
@@ -40,7 +40,7 @@ void tx_inicia(tx_t *t, const uint8_t *simb, const int8_t *tipo, int n)
 {
     t->simb = simb;
     t->tipo = tipo;
-    t->n = (uint8_t)n;
+    t->n = (uint16_t)n;
     t->chirp = t->amostra = 0;
     t->tiques = TX_AMOSTRA;
     t->resta = TROCA;

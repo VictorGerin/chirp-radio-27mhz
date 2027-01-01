@@ -7,10 +7,12 @@
 #include "placa.h"
 #include "serial.h"
 
-/* pacote de teste, em simbolos de 7 bits: tipo | id (2) | contador (2) | sinal que ouvi (2) */
-#define TIPO_TESTE 1
-#define N_TESTE    7
+/* pacote de teste, em simbolos: tipo | id (2) | contador (2) | sinal que ouvi (2) */
+#define TIPO_TESTE  1
+#define N_TESTE     7
+#define TIPO_GRANDE 2              /* pacote do maior tamanho, pelo comando g        */
 #define MAX_14BITS 0x3FFF
+#define PPM100_POSICAO (59520 >> SF)   /* 1 posicao em centesimos de ppm: 4,65 no SF7, 2,32 no SF8 */
 
 #define LED_MS      80
 #define RESPOSTA_MS 500            /* depois de ouvir; mais um sorteio de ate 100   */
@@ -20,7 +22,7 @@
 static uint16_t id, contador;
 static uint32_t sorte;
 static uint32_t proxima, apaga;    /* em ms: quando falar e quando apagar o LED    */
-static int automatico = 1, quer_falar, estava_falando;
+static int automatico = 1, quer_falar, quer_grande, estava_falando;
 static uint32_t receptor_ciclos;   /* maior duracao de radio_processa              */
 
 /* o outro */
@@ -38,7 +40,7 @@ static uint32_t sorteia(uint32_t n)                      /* 0 a n-1 (xorshift) *
 
 /* ---------- pacote de teste ---------- */
 
-/* 14 bits em 2 simbolos */
+/* 14 bits em 2 simbolos, 7 em cada: igual no SF7 e no SF8 */
 static void poe14(uint8_t *d, uint16_t v)
 {
     d[0] = (v >> 7) & 127;
@@ -59,6 +61,17 @@ static void manda(void)
     serial_txt("\r\n");
 }
 
+/* 4,3 s no ar no SF8; enquanto isso o outro so ouve */
+static void manda_grande(void)
+{
+    static uint8_t d[MAX_DADOS];
+    d[0] = TIPO_GRANDE;
+    for (int i = 1; i < MAX_DADOS; i++) d[i] = (uint8_t)i;
+    fala(d, MAX_DADOS);
+    serial_item("falei um pacote de ", MAX_DADOS, 0);
+    serial_txt(" simbolos\r\n");
+}
+
 static void conta_perdidos(uint16_t de, uint16_t numero)
 {
     if (de == outro && recebidos) {
@@ -74,13 +87,20 @@ static void conta_perdidos(uint16_t de, uint16_t numero)
 
 static void chegou(const pacote_t *p)
 {
+    if (p->n == MAX_DADOS && p->dados[0] == TIPO_GRANDE) {
+        serial_item("ouvi um pacote de ", p->n, 0);
+        serial_item(" simbolos | consertados ", p->consertados, 0);
+        serial_item(" | folga ", p->relacao, 0);
+        serial_txt("\r\n");
+        return;
+    }
     if (p->n != N_TESTE || p->dados[0] != TIPO_TESTE) {
         serial_txt("pacote de outro tipo\r\n");
         return;
     }
     uint16_t de = tira14(p->dados + 1), numero = tira14(p->dados + 3), me_ouve = tira14(p->dados + 5);
     int32_t sinal = (int32_t)(((int64_t)p->sinal_q16 * 100000) >> 16);       /* em 10 uV   */
-    int32_t ppm   = (int32_t)(((int64_t)p->desvio_q16 * 465) >> 16);         /* centesimos */
+    int32_t ppm   = (int32_t)(((int64_t)p->desvio_q16 * PPM100_POSICAO) >> 16); /* centesimos */
     conta_perdidos(de, numero);
     ouvi = (uint16_t)(sinal < 1 ? 1 : sinal > MAX_14BITS ? MAX_14BITS : sinal);
 
@@ -89,6 +109,7 @@ static void chegou(const pacote_t *p)
     serial_item(" | sinal ", sinal, 2);
     serial_item(" mV | cristais ", ppm, 2);
     serial_item(" ppm | folga ", p->relacao, 0);
+    serial_item(" | consertados ", p->consertados, 0);
     serial_item(" | perdidos ", (int32_t)perdidos, 0);
     serial_item(" de ", (int32_t)(recebidos + perdidos), 0);
     if (me_ouve) {
@@ -104,6 +125,7 @@ static void ajuda(void)
 {
     serial_item("\r\nRadio chirp 27 MHz, id ", id, 0);
     serial_txt("\r\na: liga/desliga a fala automatica\r\ne: fala um pacote\r\n"
+               "g: fala um pacote do maior tamanho\r\n"
                "m: mede a tensao no PA0\r\ns: estado\r\n");
 }
 
@@ -131,6 +153,7 @@ static void estado(void)
 {
     serial_item("id ", id, 0);
     serial_item(" | certos ", (int32_t)radio.cont_ok, 0);
+    serial_item(" | simbolos consertados ", (int32_t)radio.cont_consertados, 0);
     serial_item(" | CRC errado ", (int32_t)radio.cont_crc_ruim, 0);
     serial_item(" | alarmes ", (int32_t)radio.cont_alarme, 0);
     serial_item(" | atrasos ", (int32_t)radio.cont_atraso, 0);
@@ -149,6 +172,7 @@ static void comando(int letra)                           /* -1 = nenhum */
         serial_txt(automatico ? "automatico ligado\r\n" : "automatico desligado\r\n");
         break;
     case 'e': quer_falar = 1; break;
+    case 'g': quer_grande = 1; break;
     case 'm': mede_pa0(); break;
     case 's': estado(); break;
     case 'h':
@@ -161,7 +185,7 @@ static void comando(int letra)                           /* -1 = nenhum */
 
 static void ouve(void)
 {
-    pacote_t p;
+    static pacote_t p;                                   /* grande demais para a pilha */
     if (falando()) {
         estava_falando = 1;
         return;
@@ -169,6 +193,7 @@ static void ouve(void)
     if (estava_falando) {                                /* acabou de falar: volta a ouvir */
         estava_falando = 0;
         radio_recomeca(&radio);
+        proxima = ms + SOZINHO_MS + sorteia(500);        /* conta a partir do fim da fala */
         return;
     }
     uint32_t inicio = ciclos();
@@ -189,9 +214,14 @@ static void fala_se_for_hora(void)
         if (automatico) quer_falar = 1;
     }
     /* nao fala por cima de um pacote que esta chegando */
-    if (quer_falar && !falando() && !estava_falando && !radio_ocupado(&radio)) {
-        quer_falar = 0;
-        manda();
+    if ((quer_falar || quer_grande) && !falando() && !estava_falando && !radio_ocupado(&radio)) {
+        if (quer_grande) {
+            quer_grande = 0;
+            manda_grande();
+        } else {
+            quer_falar = 0;
+            manda();
+        }
     }
 }
 

@@ -21,8 +21,9 @@ MODELO = """/* gerado por gera_tabelas.py - nao editar */
 static const int16_t fir_meio[{n_fir}] = {{
     {fir}
 }};
-/* cosseno de uma volta em 256 pontos, Q15 */
-static const int16_t cos256[256] = {{
+/* cosseno de uma volta em 512 pontos, Q15: exata para o chirp do SF8 e a do SF7 */
+#define COS_BITS 9
+static const int16_t tab_cos[1 << COS_BITS] = {{
     {cos}
 }};
 """
@@ -55,7 +56,7 @@ if __name__ == "__main__":
     padrao = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tabelas.h")
     fir = calcula_fir()
     meio = fir[: PONTOS // 2 + 1]
-    cosseno = np.round(32767 * np.cos(2 * np.pi * np.arange(256) / 256)).astype(int)
+    cosseno = np.round(32767 * np.cos(2 * np.pi * np.arange(512) / 512)).astype(int)
     texto = MODELO.format(
         desl=DESLOCAMENTO, pontos=PONTOS, n_fir=len(meio), fir=em_linhas(meio), cos=em_linhas(cosseno)
     )

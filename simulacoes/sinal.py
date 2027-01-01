@@ -15,8 +15,10 @@ PORTADORA = 27e6  # 3a harmonica dos 9 MHz do PA6
 FS = 9e6 / 14  # amostras por segundo do ADC
 FI = FS / 8  # centro do canal no PA0, 80,357 kHz
 BW = FS / 40  # largura do chirp, 16,071 kHz
-AMOSTRAS_CHIRP = 5120
-TS = AMOSTRAS_CHIRP / FS  # duracao do chirp, 7,96 ms
+SF = int(os.environ.get("SF", 8))  # bits por chirp, 7 ou 8; o codigo C e compilado com o mesmo valor
+NPOS = 2**SF  # posicoes de um chirp
+AMOSTRAS_CHIRP = 40 * NPOS
+TS = AMOSTRAS_CHIRP / FS  # duracao do chirp, 15,93 ms no SF8
 TIQUES_AMOSTRA = 112  # tiques por amostra do ADC; tambem o intervalo de repouso do TIM2
 
 GANHO = 267  # da antena ao PA0, simulado em circuito.py
@@ -40,8 +42,8 @@ def fase_chirp(posicao, sobe, t):
     """Fase, em voltas e em relacao ao centro do canal, t segundos depois do comeco do chirp."""
     if not sobe:
         return BW / 2 * t - BW / TS / 2 * t * t
-    f0 = posicao * BW / 128 - BW / 2
-    volta = (128 - posicao) / 128 * TS  # onde a frequencia salta do topo para a base
+    f0 = posicao * BW / NPOS - BW / 2
+    volta = (NPOS - posicao) / NPOS * TS  # onde a frequencia salta do topo para a base
     return f0 * t + BW / TS / 2 * t * t - BW * np.maximum(t - volta, 0)
 
 

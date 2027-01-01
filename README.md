@@ -8,24 +8,27 @@ Rádio digital parecido com o LoRa, feito com uma Blue Pill (STM32F103C8), dois 
 
 ## Como funciona
 
-Um **chirp** é um apito que sobe de frequência. Todos os chirps varrem a mesma faixa de 16 kHz em 7,96 ms; o que muda é a altura em que cada um começa. São 128 alturas possíveis, e por isso cada chirp leva 7 bits. Como o receptor soma o apito inteiro, ele encontra o sinal mesmo no meio do ruído.
+Um **chirp** é um apito que sobe de frequência. Todos os chirps varrem a mesma faixa de 16 kHz em 15,93 ms; o que muda é a altura em que cada um começa. São 256 alturas possíveis, e por isso cada chirp leva 8 bits. Como o receptor soma o apito inteiro, ele encontra o sinal mesmo no meio do ruído.
 
-Uma mensagem completa, com 4 palavras de 7 bits (simulação):
+Uma mensagem completa, com 4 palavras de 8 bits (simulação):
 
-![Espectrograma de um pacote: preâmbulo, tamanho, 4 palavras e CRC](graficos/espectrograma_pacote.png)
+![Espectrograma de um pacote: preâmbulo, tamanho, 4 palavras, CRC e correção](graficos/espectrograma_pacote.png)
 
-1. **Enviado:** dois chirps que sobem e um que desce (preâmbulo), o tamanho, as palavras e dois chirps de CRC. Ao chegar ao topo da faixa, o chirp volta para baixo e continua.
+1. **Enviado:** dois chirps que sobem e um que desce (preâmbulo), o tamanho três vezes, as palavras, dois chirps de CRC e quatro de correção. Ao chegar ao topo da faixa, o chirp volta para baixo e continua.
 2. **Recebido a 80 m:** o mesmo pacote no meio do ruído.
 3. **I e Q:** o sinal já filtrado, como o programa o usa.
-4. **Lido:** multiplicado pelo chirp inverso, cada chirp vira um tom parado, e a FFT mostra em que posição ele começou. A posição não é igual à palavra porque o pacote usa código Gray: errar por uma posição estraga só 1 bit.
+4. **Lido:** multiplicado pelo chirp inverso, cada chirp vira um tom parado, e a FFT mostra em que posição ele começou. Essa posição já é o valor. Só as cópias do tamanho vão deslocadas (aqui 4, 89 e 174): assim, dois chirps iguais seguidos são sempre um preâmbulo.
 
 | Item | Valor |
 |---|---|
 | Centro do canal | 27,080357 MHz |
 | Largura do chirp | 16,07 kHz |
-| Modulação | SF7: 7 bits por chirp de 7,96 ms, ou 879 bits/s durante os dados |
-| Pacote | até 24 palavras de 7 bits, com CRC de 14 bits |
+| Modulação | SF8: 8 bits por chirp de 15,93 ms, ou 502 bits/s durante os dados |
+| Pacote | até 255 palavras de 8 bits; com 7 palavras dura 0,3 s, com 255 dura 4,3 s |
+| Erros | Reed-Solomon, como no QR Code: conserta até 2 chirps por bloco (o pacote grande vai em 2 blocos). Depois, um CRC de 16 bits confere tudo |
 | Leitura | ADC de 12 bits, 642.857 leituras por segundo |
+
+Também dá para compilar em **SF7**, com `-DSF=7` ou mudando `SF` em `codigo/pacote.h`: fica mais rápido (879 bits/s) e alcança menos, com palavras de 7 bits e até 127 por pacote. Os dois módulos precisam usar o mesmo SF.
 
 ## Circuito
 
@@ -80,7 +83,7 @@ O projeto do STM32CubeIDE está em `firmware/`. Baixe o repositório inteiro, po
 
 Cada módulo responde meio segundo depois de ouvir o outro. Sem ouvir ninguém, fala a cada 1 a 1,5 s. O LED da Blue Pill pisca a cada pacote recebido. Se piscar rápido sem parar, o cristal de 8 MHz não funcionou.
 
-Para ver os detalhes, ligue um adaptador USB-serial de **3,3 V** a 115200: PA9 no RX dele, PA10 no TX e GND no GND. Comandos: `a` liga ou desliga a fala automática, `e` fala um pacote, `m` mede a tensão no PA0, `s` mostra o estado, `h` mostra a ajuda.
+Para ver os detalhes, ligue um adaptador USB-serial de **3,3 V** a 115200: PA9 no RX dele, PA10 no TX e GND no GND. Comandos: `a` liga ou desliga a fala automática, `e` fala um pacote, `g` fala um pacote de 255 palavras, `m` mede a tensão no PA0, `s` mostra o estado, `h` mostra a ajuda.
 
 Um clone da Blue Pill que testamos só tinha um ADC, em vez de dois. Não há problema: o programa usa só um.
 
@@ -90,17 +93,17 @@ O receptor do PC é o mesmo código da Blue Pill. Só precisa do gcc:
 
 ```sh
 cd codigo
-gcc -std=c99 -O2 -o receptor exemplo_pc.c radio.c pacote.c
+gcc -std=c99 -O2 -o receptor exemplo_pc.c radio.c pacote.c reed_solomon.c
 ./receptor amostras_80m.bin
 ```
 
 Deve aparecer um pacote com o dado 40.
 
-Para refazer o espectrograma com outras palavras, de 0 a 127, é preciso Python com numpy, scipy e matplotlib, além do gcc:
+Para refazer o espectrograma com outras palavras, de 0 a 255, é preciso Python com numpy, scipy e matplotlib, além do gcc:
 
 ```sh
 cd simulacoes
-python espectrograma.py 10 40 85 120
+python espectrograma.py 20 80 170 240
 ```
 
 As outras simulações estão explicadas no [CONTEXTO.md](CONTEXTO.md). As do circuito usam o ngspice que vem com o KiCad 6.
@@ -109,13 +112,18 @@ As outras simulações estão explicadas no [CONTEXTO.md](CONTEXTO.md). As do ci
 
 Campo aberto, com ruído de nível estimado. **São resultados de simulação, não medidas.** Dentro de casa o alcance será menor.
 
-| Distância, campo aberto | Pacotes perdidos (2.000 por ponto) |
-|---|---|
-| até 150 m | 0,1% ou menos |
-| 175 m | 2% (limite prático) |
-| 185 m | 8% |
-| 200 m | 36% |
-| 225 m | 90% |
+Pacotes perdidos no SF8. Entre parênteses, quantos se perderiam sem consertar nenhum chirp (conta também os erros nos próprios chirps de correção, então exagera um pouco o ganho no pacote pequeno):
+
+| Distância, campo aberto | 7 palavras (2.000 pacotes por ponto) | 255 palavras (300 por ponto) |
+|---|---|---|
+| até 150 m | 0% (0%) | 0% (0,7%) |
+| 175 m | 0,05% (0,05%) | 1% (3,7%) |
+| 200 m | 1% (1,4%) | 2,7% (9,3%) |
+| 215 m | 4,7% (7,2%) | 14% (43%) |
+| 230 m | 19% (32%) | 60% (97%) |
+| 250 m | 53% (83%) | 100% (100%) |
+
+No SF7, com 7 palavras e correção, a perda é de 2% a 175 m e 27% a 200 m.
 
 ![Pacotes perdidos por distância](graficos/alcance.png)
 
@@ -123,7 +131,7 @@ Campo aberto, com ruído de nível estimado. **São resultados de simulação, n
 
 | Pasta | O que tem |
 |---|---|
-| `codigo/` | O rádio em C, igual no PC e na Blue Pill: pacote (`pacote.c`), receptor (`radio.c`) e transmissor (`tx.c`) |
+| `codigo/` | O rádio em C, igual no PC e na Blue Pill: pacote (`pacote.c`), correção de erros (`reed_solomon.c`), receptor (`radio.c`) e transmissor (`tx.c`) |
 | `firmware/` | Projeto do STM32CubeIDE e o teste em emulador |
 | `esquemas/` | Esquema atual e o script que o desenha |
 | `placa/` | Mapa da placa (`mapa.py`), desenhos e arquivos do KiCad |

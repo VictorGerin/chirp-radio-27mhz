@@ -23,9 +23,11 @@ from sinal import (
     FILTRO_RC,
     FS,
     GANHO,
+    NPOS,
     OSCILADOR,
     PORTADORA,
     TIQUES_AMOSTRA,
+    TS,
     le_adc,
     nivel_pa6,
     onda,
@@ -67,7 +69,7 @@ def testa_lote(distancia, semente):
     """O mesmo pacote com fases e ruidos sorteados; devolve certos com (tx.c, chirp ideal)."""
     sorteio = np.random.default_rng([semente, distancia])
     amplitude = sinal_na_antena(distancia) * GANHO
-    dados = bytes(sorteio.integers(0, 128, 6, dtype=np.uint8))
+    dados = bytes(sorteio.integers(0, NPOS, 6, dtype=np.uint8))
     posicoes, tipos = monta(dados)
     ppm = sorteio.uniform(-MAX_PPM, MAX_PPM)
     z = recebido(posicoes, tipos, ppm, sorteio.uniform(0.003, 0.012))
@@ -91,7 +93,8 @@ def desenha_iq(ax, z, inicio):
     canal = np.hanning(81)
     v = np.convolve(z, canal / canal.sum(), "same")
     ms = (np.arange(len(v)) - inicio) / FS * 1e3
-    m = (ms > 20) & (ms < 23)
+    meio = 2.6 * TS * 1e3  # dentro do terceiro chirp
+    m = (ms > meio - 1.5) & (ms < meio + 1.5)
     ax.plot(ms[m], v.real[m], label="I")
     ax.plot(ms[m], v.imag[m], label="Q")
     ax.legend()
@@ -103,7 +106,7 @@ def desenha_frequencia(ax, z):
     ax.specgram(z, NFFT=512, Fs=FS / 1e3, noverlap=448, cmap="viridis", vmin=-90)
     ax.set(
         ylim=(-15, 15),
-        title="Pacote com o dado 40: sobe, sobe, desce, tamanho, dado, CRC",
+        title="Pacote com o dado 40: preâmbulo, tamanho, dado, CRC e correção",
         xlabel="ms",
         ylabel="kHz em volta de 27,0804 MHz",
     )
@@ -151,9 +154,10 @@ def grafico(arquivo):
 
 
 if __name__ == "__main__":
-    tiques = intervalos(*monta(bytes(range(24))))
+    posicoes, tipos = monta(bytes(range(24)))
+    tiques = intervalos(posicoes, tipos)
     print("intervalos usados:", sorted(set(tiques.tolist())))
-    print("tempo por chirp: %.4f ms" % (tiques.sum() / 30 / CLOCK * 1e3))
+    print("tempo por chirp: %.4f ms" % (tiques.sum() / len(posicoes) / CLOCK * 1e3))
     grafico(GRAFICO)
     with Pool(max(1, (os.cpu_count() or 4) // 3)) as pool:
         for d in DISTANCIAS:

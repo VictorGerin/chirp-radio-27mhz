@@ -16,7 +16,7 @@
 #define TX_MENOR   101             /* intervalos de fala: 101, 109, 117, 125, 133  */
 #define TX_MAIOR   133
 #define TX_CICLO   8               /* de um para o seguinte: um ciclo do TIM3      */
-#define TX_AMOSTRA 4480            /* tiques por amostra do chirp (1/128 dele)     */
+#define TX_AMOSTRA 4480            /* tiques por amostra do chirp, que tem NPOS     */
 
 typedef struct {
     const uint8_t *simb;           /* de pacote_monta; precisam existir ate o fim  */
@@ -24,8 +24,8 @@ typedef struct {
     int32_t passo;                 /* avanco de fase por tique                     */
     int32_t resta;                 /* fase que falta para a proxima troca          */
     int32_t tiques;                /* tiques que faltam nesta amostra do chirp     */
-    uint8_t n;                     /* quantos chirps                               */
-    uint8_t chirp, amostra;        /* onde esta                                    */
+    uint16_t n;                    /* quantos chirps                               */
+    uint16_t chirp, amostra;       /* onde esta                                    */
 } tx_t;
 
 void tx_inicia(tx_t *t, const uint8_t *simb, const int8_t *tipo, int n);
