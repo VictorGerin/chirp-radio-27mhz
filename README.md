@@ -42,7 +42,7 @@ Fala gerada pelo código, vista pelo receptor (simulação):
 
 ```sh
 cd codigo
-gcc -std=c99 -O2 -o receptor exemplo_pc.c radio.c
+gcc -std=c99 -O2 -o receptor exemplo_pc.c radio.c pacote.c
 ./receptor amostras_80m.bin
 ```
 
@@ -76,10 +76,10 @@ Placa furada de ilhas separadas, com a Blue Pill fora dela. A borda de baixo tem
 
 ## Pastas
 
-- `codigo/`: receptor e transmissor em C, gerador das tabelas e amostras de teste.
+- `codigo/`: formato do pacote (`pacote.c`), receptor (`radio.c`) e transmissor (`tx.c`) em C, gerador das tabelas e amostras de teste.
 - `firmware/`: projeto do STM32CubeIDE para a Blue Pill e o teste em emulador.
 - `esquemas/`: esquema atual e o script que o desenha.
-- `placa/`: mapa da placa e arquivos do KiCad.
+- `placa/`: mapa da placa (`mapa.py`), os desenhos e os arquivos do KiCad.
 - `simulacoes/`: simulações do circuito atual, em Python e ngspice.
 - `graficos/`: resultados do circuito atual.
 - `historico/`: versões antigas, só para consulta. Não usar para montar.

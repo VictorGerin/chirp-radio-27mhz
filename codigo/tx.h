@@ -13,6 +13,9 @@
 #include <stdint.h>
 
 #define TX_REPOUSO 112             /* tiques; multiplo de 8                        */
+#define TX_MENOR   101             /* intervalos de fala: 101, 109, 117, 125, 133  */
+#define TX_MAIOR   133
+#define TX_CICLO   8               /* de um para o seguinte: um ciclo do TIM3      */
 #define TX_AMOSTRA 4480            /* tiques por amostra do chirp (1/128 dele)     */
 
 typedef struct {
@@ -21,11 +24,12 @@ typedef struct {
     int32_t passo;                 /* avanco de fase por tique                     */
     int32_t resta;                 /* fase que falta para a proxima troca          */
     int32_t tiques;                /* tiques que faltam nesta amostra do chirp     */
-    uint8_t n, q, a;               /* chirps, chirp atual, amostra atual           */
+    uint8_t n;                     /* quantos chirps                               */
+    uint8_t chirp, amostra;        /* onde esta                                    */
 } tx_t;
 
 void tx_inicia(tx_t *t, const uint8_t *simb, const int8_t *tipo, int n);
 /* escreve k valores de recarga do TIM2 (intervalo - 1); devolve quantos sao de fala.
  * Depois do fim completa com o repouso. */
-int  tx_gera(tx_t *t, uint16_t *arr, int k);
+int  tx_gera(tx_t *t, uint16_t *recarga, int k);
 #endif

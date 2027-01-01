@@ -28,6 +28,11 @@
 	</natures>
 	<linkedResources>
 		<link>
+			<name>Radio/pacote.c</name>
+			<type>1</type>
+			<locationURI>PARENT-1-PROJECT_LOC/codigo/pacote.c</locationURI>
+		</link>
+		<link>
 			<name>Radio/radio.c</name>
 			<type>1</type>
 			<locationURI>PARENT-1-PROJECT_LOC/codigo/radio.c</locationURI>

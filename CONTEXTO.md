@@ -64,21 +64,22 @@ Atualizado em 31/12/2026: o circuito agora trabalha só com 3,3 V. Este arquivo 
 
 ## 4. Receptor em C (`codigo/`)
 
-C99, só inteiros, sem biblioteca nem malloc. O mesmo arquivo compila no PC e no Cortex-M3.
+C99, só inteiros, sem biblioteca nem malloc. Os mesmos arquivos compilam no PC e no Cortex-M3: `pacote.c` (formato do pacote), `radio.c` (receptor) e `tx.c` (transmissor).
 
 1. `radio_adc` (interrupção do DMA): 8 amostras viram um I e um Q; elimina o nível contínuo. Guarda 2048 pontos em memória circular.
 2. `radio_janela`: FIR de 45 pontos (Remez), com a conversão para volts embutida, saída em Q16; chirp inverso; correção dos cristais.
 3. `fft128`: 32 bits, sem estouro.
-4. `radio_processa`: estados BUSCA, CONFIRMA e DADOS, com rastreio da fração pela FFT.
-5. `pacote_monta`: monta os chirps a transmitir.
+4. `radio_processa`: estados BUSCA, CONFIRMA e DADOS, uma função para cada, com rastreio da fração pela FFT. Examina no máximo uma janela por chamada e responde `RADIO_FALTA_SINAL`, `RADIO_FEZ_PASSO` ou `RADIO_TEM_PACOTE`.
+5. `pacote_monta` (em `pacote.c`): monta os chirps a transmitir.
 
 **Pacote:** sobe | sobe | desce | tamanho | dados (até 24 símbolos de 7 bits) | CRC de 14 bits em 2 símbolos. Código Gray em tudo depois do preâmbulo.
 
-**Uso na Blue Pill (estimado por contagem de instruções, sem o atraso da flash):** procurando, 47% do processador; recebendo, 26%; falando, 45% para gerar o sinal, mais 6,5% da gravação do ADC. O programa de teste completo ocupa 15,3 KB dos 20 KB de RAM (com 2 KB de pilha) e cerca de 9 KB dos 64 KB de flash.
+**Uso na Blue Pill (estimado por contagem de instruções, sem o atraso da flash):** procurando, 46% do processador; recebendo, 26%; falando, 41% para gerar o sinal, mais 6,5% da gravação do ADC. O programa de teste completo ocupa 15,3 KB dos 20 KB de RAM (com 2 KB de pilha) e cerca de 9 KB dos 64 KB de flash.
 
 ### Programa da Blue Pill (`firmware/`)
 
-- Projeto do STM32CubeIDE, sem HAL: `Src/placa.c` mexe direto nos registradores. Compila sem erros no CubeIDE 1.16.
+- Projeto do STM32CubeIDE, sem HAL: mexe direto nos registradores. Compila sem erros no CubeIDE.
+- Em `Src/`, um arquivo por assunto: `placa.c` (relógio, pinos, LED e tempo), `fala.c` (PA6), `escuta.c` (PA0), `serial.c` e `main.c`.
 - TIM2 e TIM3 (fala e oscilador), ADC1 com DMA1 canal 1 (640 amostras por interrupção), DMA1 canal 2 (intervalos do TIM2), USART1 a 115200 em PA9 e PA10, LED no PC13.
 - `Src/main.c` é só um teste: cada módulo responde meio segundo depois de ouvir o outro. Não é o protocolo do token.
 - O comando `s` mostra o tempo real gasto pelo processador. É o primeiro número a conferir na placa.
@@ -95,7 +96,7 @@ O emulador usa um modelo dos periféricos escrito a partir do manual. A ligaçã
 
 Teste no PC:
 
-    gcc -std=c99 -O2 -o receptor exemplo_pc.c radio.c
+    gcc -std=c99 -O2 -o receptor exemplo_pc.c radio.c pacote.c
     ./receptor amostras_80m.bin      # deve mostrar um pacote com o dado 40
 
 ## 5. Resultados das simulações, com 3,3 V
@@ -147,7 +148,7 @@ Simulado em Python (`historico/simulacoes/disc/tok.py`), **ainda não escrito em
 ## 7. Placa de ilhas (`placa/`)
 
 - Placa furada de ilhas separadas, 24 × 18 furos de 2,54 mm, com as ligações por fio só no lado da solda. A Blue Pill fica fora da placa, e o canto do LED de sinal está só reservado.
-- `mapa.py` é a fonte de tudo: posições, redes e a conferência com o esquema. Ele gera `lado_pecas.png` e `lado_solda.png`.
+- `mapa.py` é a fonte de tudo: posições e redes. `desenha.py` confere o mapa contra o esquema e gera `lado_pecas.png` e `lado_solda.png`; rode-o depois de mexer no mapa.
 - **Barra para a Blue Pill:** uma fileira de 20 furos na linha R (R1 a R20), na mesma ordem e no mesmo passo da fileira da Blue Pill que tem o PA0 (VB no R1, último G no R20). Só 5 pinos são usados: PA0 no R5, PA6 no R11, 3.3 no R18 e G no R19 e no R20. Vista pelo lado das peças: VB à esquerda, G à direita. Clones podem ter outra ordem: conferir os nomes. L2 sai do E20.
 - `gera_kicad.py` gera `kicad/radio27.kicad_pcb` a partir do mapa e **apaga** o que tiver sido editado à mão no KiCad. `confere_kicad.py` confere as ligações.
 - Conferência no KiCad: nenhuma ligação faltando, nenhum curto. Sobram 8 avisos de peças próximas (R5 com R6 e C6 com Q2 são os mais novos), a conferir com as peças na mão, avisos de texto sobreposto e 1 de trilha sem fim: é o GND no furo L2, deixado de propósito para o LED.
@@ -180,11 +181,11 @@ Simulado em Python (`historico/simulacoes/disc/tok.py`), **ainda não escrito em
 
 ## 11. Pastas
 
-- `codigo/`: receptor (`radio.c`) e transmissor (`tx.c`) em C, gerador das tabelas e amostras de teste.
+- `codigo/`: formato do pacote (`pacote.c`), receptor (`radio.c`) e transmissor (`tx.c`) em C, gerador das tabelas e amostras de teste.
 - `firmware/`: projeto do STM32CubeIDE e `teste_emulador.py`, com dois módulos emulados conversando.
 - `esquemas/`: o esquema atual e o script que o desenha (precisa do schemdraw).
-- `placa/`: `mapa.py` (a fonte), os desenhos dos dois lados, os scripts do KiCad e, em `kicad/`, o projeto que se abre no KiCad 6.
-- `simulacoes/`: simulações do circuito atual. Usam numpy, matplotlib, gcc e o ngspice que vem com o KiCad 6.
+- `placa/`: `mapa.py` (a fonte), `desenha.py`, os desenhos dos dois lados, os scripts do KiCad e, em `kicad/`, o projeto que se abre no KiCad 6.
+- `simulacoes/`: simulações do circuito atual. Usam numpy, matplotlib, gcc e o ngspice que vem com o KiCad 6. Quatro arquivos são peças usadas pelos outros: `sinal.py` (constantes, chirp, ruído e distância), `radio_c.py` (chama o código C), `ngspice.py` e `parasitas.py` (fios e capacitâncias da placa).
 - `graficos/`: resultados do circuito atual.
 - `historico/`: esquemas, gráficos e scripts das versões antigas (5 V, 84 kHz, outras faixas). Alguns scripts têm caminhos fixos (`/home/claude/t`). Não usar para montar.
 
@@ -198,7 +199,8 @@ Para refazer as simulações, dentro de `simulacoes/` e com uma pasta temporári
     python fala_ouve.py T
     python led.py T
     python alcance.py T
-    python tx_rx.py T             # fala do tx.c lida pelo radio.c, cerca de 1 minuto
+    python tx_rx.py               # fala do tx.c lida pelo radio.c, cerca de 1 minuto
+    python espectrograma.py 10 40 85 120   # um pacote com 4 palavras em espectrograma, segundos
     python graficos.py T
 
 Dentro de `firmware/`, com o programa já compilado: `python teste_emulador.py Debug/radio27.elf 80 4` (precisa do unicorn).

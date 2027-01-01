@@ -1,289 +1,354 @@
-"""Compara o circuito ideal com o montado na placa de ilhas (parasitas estimados do mapa.py).
-Uso: python circuito.py PASTA_TEMP [caso ...]      ngspice: a biblioteca que vem com o KiCad 6.
+"""O circuito do radio no ngspice: ideal e montado na placa de ilhas (parasitas.py).
 
-Alimentacao unica de 3,3 V. Parasitas estimados (nao medidos):
- - cada trecho de fio: indutancia parcial de fio reto (0,8 mm; terra 1,2 mm)
- - capacitancia entre todas as redes: metodo dos momentos, uma carga por furo, com as ilhas vazias flutuando
- - pernas das pecas, e os 5 fios paralelos de 8 cm ate a Blue Pill, na distancia real entre os pinos da barra
-Fora do modelo: indutancia mutua entre trilhas, perdas do fenolite, campo da antena sobre a placa.
+Uso: python circuito.py PASTA_TEMP [caso ...]        os casos estao em CASOS, no fim do arquivo
+Alimentacao unica de 3,3 V. Cada caso gera PASTA_TEMP/caso.npy, com as colunas T, PA0, TERRA...
 """
-import ast, ctypes as C, json, os, subprocess, sys, time
-os.environ["OMP_NUM_THREADS"] = "1"   # senao os casos disputam os nucleos
+
+import os
+import subprocess
+import sys
+import time
+
+os.environ["OMP_NUM_THREADS"] = "1"  # senao os casos disputam os nucleos
 import numpy as np
-AQUI = os.path.dirname(os.path.abspath(__file__))
-DLL = r"C:\Program Files\KiCad\6.0\bin"
-FLO, FC = 27e6, 27.080357e6
-W0 = 2 * np.pi * FC
-TONS = (70e3, 80e3, 90e3)       # tres sinais juntos, dentro e nas bordas do canal
-E = 1e-4
-DT = 1.5e-9
 
-dados = {}
-for no in ast.parse(open(os.path.join(AQUI, "..", "placa", "mapa.py"), encoding="utf-8").read()).body:
-    if isinstance(no, ast.Assign) and getattr(no.targets[0], "id", "") in ("P", "FIOS", "T"):
-        dados[no.targets[0].id] = ast.literal_eval(no.value)
-P, FIOS, T = dados["P"], dados["FIOS"], dados["T"]
-h = lambda s: (int(s[1:]), ord(s[0]) - 64)
-nome = lambda p: chr(64 + p[1]).lower() + str(p[0])
+import parasitas
+from ngspice import MODELO_BC546, Spice
+from parasitas import mapa
 
+W0 = 2 * np.pi * 27.080357e6  # centro do canal
+TONS = (70e3, 80e3, 90e3)  # tres sinais juntos, dentro e nas bordas do canal
+TENSAO_TOM = 1e-4
+PASSO_MAX = 1.5e-9
 
-def rede():
-    dono, viz = {}, {}
-    for n, (_, cs) in T.items():
-        for c in cs:
-            q = [h(x) for x in c.split()]
-            for a, b in zip(q, q[1:]):
-                while a != b:
-                    p = (a[0] + int(np.sign(b[0] - a[0])), a[1] + int(np.sign(b[1] - a[1])))
-                    for u, v in ((a, p), (p, a)):
-                        viz.setdefault(u, set()).add(v)
-                        dono[u] = n
-                    a = p
-    return dono, viz
+# colunas do resultado de simula()
+T, PA0, TERRA, COL1, COMUM, L1B, BASE2, I_ANTENA = range(8)
 
+VALORES = {
+    "R1": 100, "R2": 100e3, "R3": 2200, "R4": 220e3, "R5": 2200, "R6": 100,
+    "C1": 10e-9, "C2": 150e-12, "C3": 10e-9, "C4": 330e-12, "C5": 10e-9, "C6": 330e-12,
+    "C7": 100e-9, "C8": 100e-9, "C9": 100e-6, "L1": 0.22e-6,
+}  # fmt: skip
+TENSOES_INICIAIS = {"C1": 1, "C3": 0.37, "C4": 1.35, "C5": 0.7, "C6": 1.6, "C7": 3.3, "C8": 3.21, "C9": 3.21}
+NH_PERNA = {"Q": 4, "C": 6, "R": 8, "L": 4}
+# furo onde se liga a capacitancia de cada rede
+CENTRO = {
+    "COMUM": "F18", "N1": "H18", "PA6": "M18", "L1B": "I22", "COL1": "G13", "BASE2": "G9", "PA0": "G5",
+    "3V3F": "A13", "3V3": "K4", "GND": "J10",
+}  # fmt: skip
+FITA_MM = {"PA6": 0, "GND_1": 1.27, "3V3": 2.54, "GND_2": 3.81, "PA0": 5.08}  # os 5 fios juntos
 
-DONO, VIZ = rede()
-TERM = {h(f) for _, d in P.values() for f in d.values()} | {h(f) for f in FIOS.values()}
+# antena de 30 cm, do NEC2 do projeto
+X_ANTENA, R_ANTENA = 2898, 17
 
 
-def lfio(mm, d):                 # nH; valor por mm de um fio reto de 20 mm, para a soma dos trechos nao depender dos nos
-    return .2 * mm * (np.log(4 * 20 / d) - .75)
+class Netlist:
+    """escala: 0 = circuito ideal, com um no por rede; 1 = parasitas estimados; 2 = o dobro deles."""
+
+    def __init__(self, escala, hfe):
+        self.escala = escala
+        self.linhas = ["placa", MODELO_BC546.format(hfe=hfe)]
+        self.indutores = 0
+
+    def poe(self, *linhas):
+        self.linhas += linhas
+
+    def no(self, furo):
+        """Nome do no em um furo, dado como "F7" ou (7, 6)."""
+        if isinstance(furo, str):
+            furo = mapa.furo(furo)
+        rede = parasitas.DONO[furo]
+        if self.escala:
+            return f"{rede}_{mapa.nome(furo)}".lower()
+        return "0" if rede == "GND" else rede.lower()
+
+    def indutor(self, a, b, nh):
+        self.indutores += 1
+        i = self.indutores
+        self.poe(f"LP{i} {a} {b} {nh * 1e-9:.4g}", f"RP{i} {a} {b} 100")  # R em paralelo so amortece GHz
 
 
-def trechos():
-    fica = {p for p in DONO if p in TERM or len(VIZ[p]) != 2}
-    out = []
-    for a in fica:
-        for b in VIZ[a]:
-            ant, p, n = a, b, 1
-            while p not in fica:
-                ant, p = p, next(x for x in VIZ[p] if x != ant)
-                n += 1
-            if a < p:
-                out.append((a, p, lfio(n * 2.54, 1.2 if DONO[a] == "GND" else .8)))
-    return out
+def poe_trilhas(net):
+    for a, b, nh in parasitas.trechos():
+        net.indutor(net.no(a), net.no(b), nh * net.escala)
+    net.poe(f"VREF {net.no('K21')} 0 0")  # terra da antena no K21
+    for i, ((a, b), pf) in enumerate(parasitas.capacitancias().items()):
+        if pf * net.escala > 0.005:
+            net.poe(f"CX{i} {net.no(CENTRO[a])} {net.no(CENTRO[b])} {pf * net.escala:.4g}p")
 
 
-def cabo(x, l=80., d=.6):        # fios paralelos: L em nH e C em pF; x: posicao de cada fio em mm
-    D = np.abs(np.subtract.outer(x, x))
-    np.fill_diagonal(D, 1)
-    M = .2 * l * (np.arcsinh(l / D) - np.hypot(1, D / l) + D / l)
-    np.fill_diagonal(M, .2 * l * (np.log(4 * l / d) - .75))
-    return M, np.linalg.inv(M) * l ** 2 / 89.9 * 1.3        # LC = l2/c2 (nH.pF); 1,3 pela capa do fio
+def poe_pernas(net, peca, nos):
+    """Indutancia das pernas; devolve os nos do lado de dentro da peca."""
+    nos = dict(nos)
+    # com 2 terminais, as duas pernas vao somadas de um lado
+    for terminal in list(nos) if peca[0] == "Q" else list(nos)[:1]:
+        dentro = f"{peca}{ord(terminal)}".lower()
+        net.indutor(nos[terminal], dentro, NH_PERNA[peca[0]] * net.escala)
+        nos[terminal] = dentro
+    if peca[0] in "RL":
+        pf = 0.5 if peca == "L1" else 0.2
+        net.poe(f"CW{peca} {nos['1']} {nos['2']} {pf * net.escala}p")
+    return nos
 
 
-def capacitancias():             # pF entre redes; "inf" vai para o terra
-    q = [(x, y) for x in range(1, 25) for y in range(1, 19)]
-    xy = np.array(q) * 2.54
-    r = np.hypot(*(xy[:, None] - xy[None]).transpose(2, 0, 1))
-    np.fill_diagonal(r, [.96 if p in DONO else .6 for p in q])   # raio equivalente: fio+solda, ou ilha vazia
-    K = np.linalg.inv(1 / r) * 4 * np.pi * 8.854e-3 * 2.5         # pF, er efetivo 2,5
-    g = {n: [i for i, p in enumerate(q) if DONO.get(p) == n] for n in T}
-    A = np.zeros((len(q), len(T)))
-    for j, n in enumerate(T):
-        A[g[n], j] = 1
-    c = [i for i, p in enumerate(q) if p in DONO]
-    v = [i for i, p in enumerate(q) if p not in DONO]
-    S = K[np.ix_(c, c)] - K[np.ix_(c, v)] @ np.linalg.solve(K[np.ix_(v, v)], K[np.ix_(v, c)])  # ilhas vazias soltas
-    M = A[c].T @ S @ A[c]
-    n = list(T)
-    o = {(n[i], n[j]): -M[i, j] for i in range(len(n)) for j in range(i)}
-    for i in range(len(n)):
-        k = tuple(sorted((n[i], "GND"), key=n.index, reverse=True))
-        if n[i] != "GND":
-            o[k] = o.get(k, 0) + M[i].sum()
-    return o
-
-
-MOD = (".model Q NPN(Is=7.05f Vaf=62.8 Bf=300 Ne=1.36 Ise=85f Ikf=81.6m Br=1.6 Nc=2 Isc=12f Rc=.6 Cjc=3.4p Mjc=.32 "
-       "Vjc=.54 Cje=11.5p Mje=.336 Vje=.75 Tr=10n Tf=410p Itf=1.3 Vtf=4 Xtf=40 Rb=60)")
-VAL = {"R1": 100, "R2": 100e3, "R3": 2200, "R4": 220e3, "R5": 2200, "R6": 100, "C1": 10e-9, "C2": 150e-12, "C3": 10e-9,
-       "C4": 330e-12, "C5": 10e-9, "C6": 330e-12, "C7": 100e-9, "C8": 100e-9, "C9": 100e-6, "L1": .22e-6}
-IC = {"C1": 1, "C3": .37, "C4": 1.35, "C5": .7, "C6": 1.6, "C7": 3.3, "C8": 3.21, "C9": 3.21}
-
-
-def circuito(m=0., cj=0., ret=0., lo=True, sinal=True, ic0=None, hfe=300, vlo=None, rf=None):
-    """m: escala dos parasitas (0 = ideal); cj: pF da juncao L2-antena ao terra; ret: pF compensados no ajuste de L2."""
-    s, cont = ["placa", MOD.replace("Bf=300", f"Bf={hfe}")], [0]
-    icx = {**IC, **(ic0 or {})}
-    icx["C1"] = (1.65 if lo else 0) - icx["C3"]
-
-    def ind(a, b, nH, amort=100):
-        cont[0] += 1
-        s.append(f"LP{cont[0]} {a} {b} {nH * 1e-9:.4g}\nRP{cont[0]} {a} {b} {amort}")   # R em paralelo so amortece GHz
-    def no(f):
-        n = DONO[h(f)]
-        return (n + "_" + nome(h(f))).lower() if m else ("0" if n == "GND" else n.lower())
-    if m:
-        for a, b, l in trechos():
-            ind(no(nome(a).upper()), no(nome(b).upper()), l * m)
-        s.append(f"VREF {no('K21')} 0 0")                          # terra da antena no K21
-        centro = {"COMUM": "F18", "N1": "H18", "PA6": "M18", "L1B": "I22", "COL1": "G13", "BASE2": "G9", "PA0": "G5",
-                  "3V3F": "A13", "3V3": "K4", "GND": "J10"}
-        for i, ((a, b), c) in enumerate(capacitancias().items()):
-            if c * m > .005:
-                s.append(f"CX{i} {no(centro[a])} {no(centro[b])} {c * m:.4g}p")
-    for p, (_, d) in P.items():
-        t = {k: no(f) for k, f in d.items()}
-        if m:                                                    # pernas: nH por terminal
-            for k in (t if p[0] == "Q" else list(t)[:1]):         # 2 terminais: as duas pernas somadas de um lado
-                nl = {"Q": 4, "C": 6, "R": 8, "L": 4}[p[0]]
-                ind(t[k], f"{p}{ord(k)}".lower(), nl * m)
-                t[k] = f"{p}{ord(k)}".lower()
-            if p[0] in "RL":
-                s.append(f"CW{p} {t['1']} {t['2']} {(.5 if p == 'L1' else .2) * m}p")
-        if p[0] == "Q":
-            s.append(f"{p} {t['C']} {t['B']} {t['E']} Q")
-        elif p == "L1":
-            s.append(f"L1 {t['1']} l1x {VAL[p]}\nRL1 l1x {t['2']} {W0 * VAL[p] / 100:.4g}")
-        else:
-            a, b = t.get("1") or t["+"], t.get("2") or t["-"]
-            ic = f" ic={icx[p]:.6g}" if p in icx else ""
-            if p == "C9":
-                s.append(f"C9 {a} c9x {VAL[p]}{ic}\nRC9 c9x {b} .5")
-            else:
-                s.append(f"{p} {a} {b} {VAL[p]:.4g}{ic}")
-    if m:                                                        # fios de 8 cm ate a Blue Pill
-        fs = [f for f in FIOS if f != "L2"]
-        Lf, Cf = cabo([h(FIOS[f])[0] * 2.54 for f in fs])
-        for i, f in enumerate(fs):
-            u, a = no(FIOS[f]), "mg" if f[:3] == "GND" else f"m{f}".lower()
-            s.append(f"LT{i} {a} {u} {Lf[i, i] * m:.5g}n\nRT{i} {a} {u} 1k")
-            for j in range(i):
-                s.append(f"KT{i}{j} LT{i} LT{j} {Lf[i, j] / Lf[i, i]:.4f}")
-                if f[:3] != "GND" or fs[j][:3] != "GND":
-                    s.append(f"CT{i}{j} {u} {no(FIOS[fs[j]])} {-Cf[i, j] * m:.4g}p")
-            if f[:3] != "GND":
-                s.append(f"CTG{i} {u} {no(FIOS['GND_1'])} {Cf[i].sum() * m:.4g}p")   # o que iria ao infinito vai ao terra
-        s.append(f"CPIN mpa0 mg {5 * m}p")
-        g, ant = "mg", no(FIOS["L2"])
+def poe_peca(net, peca, nos, iniciais):
+    if peca[0] == "Q":
+        net.poe(f"{peca} {nos['C']} {nos['B']} {nos['E']} Q")
+        return
+    a, b = nos.values()
+    valor = VALORES[peca]
+    inicial = f" ic={iniciais[peca]:.6g}" if peca in iniciais else ""
+    if peca == "L1":  # Q = 100
+        net.poe(f"L1 {a} l1x {valor}", f"RL1 l1x {b} {W0 * valor / 100:.4g}")
+    elif peca == "C9":  # eletrolitico: 0,5 ohm em serie
+        net.poe(f"C9 {a} c9x {valor}{inicial}", f"RC9 c9x {b} .5")
     else:
-        g, ant = "0", "comum"
-        s.append("RZ mpa0 pa0 1m\nRZ2 mpa6 pa6 1m\nRZ3 m3v3 3v3 1m")
-    s.append(f"V3 v3 {g} 3.3\nRV3 v3 m3v3 1")
-    s.append(vlo or f"VLO lx {g} " + (f"dc 0 pulse(0 3.3 0 5n 5n {.5 / 9e6 - 5e-9:.6g} {1 / 9e6:.12g})" if lo else "0"))
-    s.append("RPA6 lx mpa6 25")
-    Xa, ra = 2898, 17                                            # antena de 30 cm, do NEC2 do projeto
-    # L2 sintonizada pelo montador para ressoar com .5 pF proprios; ret = parasita da juncao ja compensado
-    ca = 1 / (W0 * Xa) + ret * 1e-12
+        net.poe(f"{peca} {a} {b} {valor:.4g}{inicial}")
+
+
+def poe_fios_da_blue_pill(net, fita, filtro_pa0):
+    """Fios de 8 cm ate a Blue Pill, na distancia dos pinos da barra ou juntos como fita."""
+    m = net.escala
+    fios = [f for f in mapa.FIOS if f != "L2"]
+    ind, cap = parasitas.fios_paralelos(
+        [FITA_MM[f] if fita else mapa.furo(mapa.FIOS[f])[0] * mapa.PASSO for f in fios]
+    )
+    for i, fio in enumerate(fios):
+        terra = fio.startswith("GND")
+        no, fora = net.no(mapa.FIOS[fio]), "mg" if terra else f"m{fio}".lower()
+        net.poe(f"LT{i} {fora} {no} {ind[i, i] * m:.5g}n", f"RT{i} {fora} {no} 1k")
+        for j in range(i):
+            net.poe(f"KT{i}{j} LT{i} LT{j} {ind[i, j] / ind[i, i]:.4f}")
+            if not (terra and fios[j].startswith("GND")):
+                net.poe(f"CT{i}{j} {no} {net.no(mapa.FIOS[fios[j]])} {-cap[i, j] * m:.4g}p")
+        if not terra:  # o que iria ao infinito vai ao terra
+            net.poe(f"CTG{i} {no} {net.no(mapa.FIOS['GND_1'])} {cap[i].sum() * m:.4g}p")
+    if filtro_pa0:
+        net.poe("RF mpa0 mpin 1k", "CF mpin mg 150p")
+    net.poe(f"CPIN {'mpin' if filtro_pa0 else 'mpa0'} mg {5 * m}p")
+
+
+def poe_antena(net, no_l2, fonte_rf, junta_pf, compensado_pf):
+    """Fonte de RF, antena curta (R e C em serie) e a bobina L2, que o montador ajusta para ressoar."""
+    ca = 1 / (W0 * X_ANTENA) + compensado_pf * 1e-12
     xa = 1 / (W0 * ca)
-    l2 = xa / (1 + xa * W0 * .5e-12) / W0
-    f = rf if rf is not None else "+".join(f"{E}*sin({2 * np.pi * (FLO + t):.10g}*time)" for t in TONS) if sinal else "0"
-    s.append(f"BRF rf 0 V={f}\nVI rf rf1 0\nRAN rf1 r0 {ra}\nCAN r0 r1 {1 / (W0 * Xa):.6g}\nCJ r1 0 {cj + 1e-6}p\n"
-             f"L2 r1 r2 {l2:.6g}\nRL2 r2 {ant} {Xa / 200:.4g}\nCL2 r1 {ant} .5p")
-    col = no("G13")
-    return s, ["mpa0", "mg" if m else "0", col, no("F18"), no("I21"), no("G9")]
+    l2 = xa / (1 + xa * W0 * 0.5e-12) / W0  # L2 tem .5 pF proprios
+    net.poe(
+        f"BRF rf 0 V={fonte_rf}",
+        "VI rf rf1 0",
+        f"RAN rf1 r0 {R_ANTENA}",
+        f"CAN r0 r1 {1 / (W0 * X_ANTENA):.6g}",
+        f"CJ r1 0 {junta_pf + 1e-6}p",
+        f"L2 r1 r2 {l2:.6g}",
+        f"RL2 r2 {no_l2} {X_ANTENA / 200:.4g}",
+        f"CL2 r1 {no_l2} .5p",
+    )
 
 
-class Spice:
-    def __init__(self):
-        os.add_dll_directory(DLL)
-        self.ng, self.log = C.CDLL(os.path.join(DLL, "ngspice.dll")), []
-        F1 = C.CFUNCTYPE(C.c_int, C.c_char_p, C.c_int, C.c_void_p)
-        F2 = C.CFUNCTYPE(C.c_int, C.c_int, C.c_bool, C.c_bool, C.c_int, C.c_void_p)
-        self.fs = F1(lambda t, i, u: self.log.append(t.decode("latin1")) or 0), F1(lambda t, i, u: 0), F2(lambda *a: 0)
-        self.ng.ngSpice_Init(*self.fs, None, None, None, None)
-        self.usado = False
-
-    def tran(self, kw, t0, t1, passo=DT * 2, so_pa0=False):  # colunas: t, pa0, terra, col1, comum, l1b, base2, corrente da antena
-        linhas, nos = circuito(**kw)
-        linhas = [x for l in linhas for x in l.split("\n")]
-        linhas += [".option reltol=1e-4 method=trap", f".tran {passo} {t1} {t0} {DT} uic", ".end"]
-        cmd = lambda c: self.ng.ngSpice_Command(c.encode())
-        if self.usado:
-            cmd("destroy all"); cmd("remcirc"); cmd("delete all")
-        self.usado = True
-        v = [f"v({n})" for n in nos if n != "0"] + ["i(vi)"]
-        if so_pa0:                                               # simulacao longa: guarda so o PA0 (circuito sem parasitas)
-            v = v[:1]
-        cmd("save " + " ".join(v))
-        assert self.ng.ngSpice_Circ((C.c_char_p * (len(linhas) + 1))(*[l.encode() for l in linhas], None)) == 0, self.log[-15:]
-        cmd("run")
-        cmd("linearize " + " ".join(v))
-        txt = f"tmp{os.getpid()}.txt"
-        cmd(f"wrdata {txt} " + " ".join(v))
-        a = np.loadtxt(txt)
-        os.remove(txt)
-        t, x = a[:, 0], a[:, 1::2]
-        assert t[-1] > t1 * .999, ("parou antes do fim", t[-1], self.log[-5:])
-        if so_pa0:
-            return np.c_[t, x]
-        return np.c_[t, np.insert(x, 1, 0, axis=1) if "0" in nos else x]
+def onda_pa6(terra, ligada):
+    if not ligada:
+        return f"VLO lx {terra} 0"
+    periodo, subida = 1 / 9e6, 5e-9
+    alto = 0.5 / 9e6 - subida
+    return f"VLO lx {terra} dc 0 pulse(0 3.3 0 5n 5n {alto:.6g} {periodo:.12g})"
 
 
-def repouso(sp, kw):
-    """Tensoes iniciais ja estabilizadas: 0,8 ms do circuito sem parasitas, duas vezes para acertar a fonte filtrada."""
-    ic = {}
+def circuito(
+    escala=0.0,
+    hfe=300,
+    oscilador=True,
+    sinal=True,
+    junta_pf=0.0,
+    compensado_pf=0.0,
+    iniciais=None,
+    fonte_pa6=None,
+    fonte_rf=None,
+    fita=False,
+    filtro_pa0=False,
+):
+    """Monta o netlist; devolve (linhas, nos na ordem PA0, TERRA, COL1, COMUM, L1B, BASE2).
+
+    escala: dos parasitas (0 = ideal)     oscilador, sinal: liga o PA6 e os tres tons de teste
+    junta_pf: capacitancia a mais entre a juncao L2-antena e o terra
+    compensado_pf: quanto disso ja foi descontado no ajuste de L2
+    iniciais: tensoes de repouso          fonte_pa6, fonte_rf: trocam as fontes por outras
+    fita, filtro_pa0: variantes dos fios ate a Blue Pill, so com parasitas
+    """
+    net = Netlist(escala, hfe)
+    iniciais = {**TENSOES_INICIAIS, **(iniciais or {})}
+    iniciais["C1"] = (1.65 if oscilador else 0) - iniciais["C3"]
+
+    if escala:
+        poe_trilhas(net)
+    for peca, (_, terminais) in mapa.PECAS.items():
+        nos = {t: net.no(f) for t, f in terminais.items()}
+        if escala:
+            nos = poe_pernas(net, peca, nos)
+        poe_peca(net, peca, nos, iniciais)
+    if escala:
+        poe_fios_da_blue_pill(net, fita, filtro_pa0)
+        terra = "mg"
+    else:
+        net.poe("RZ mpa0 pa0 1m", "RZ2 mpa6 pa6 1m", "RZ3 m3v3 3v3 1m")
+        terra = "0"
+
+    net.poe(f"V3 v3 {terra} 3.3", "RV3 v3 m3v3 1")
+    net.poe(fonte_pa6 or onda_pa6(terra, oscilador), "RPA6 lx mpa6 25")
+    if fonte_rf is None:
+        tons = [f"{TENSAO_TOM}*sin({2 * np.pi * (27e6 + f):.10g}*time)" for f in TONS]
+        fonte_rf = "+".join(tons) if sinal else "0"
+    poe_antena(net, net.no(mapa.FIOS["L2"]), fonte_rf, junta_pf, compensado_pf)
+
+    pa0 = "mpin" if escala and filtro_pa0 else "mpa0"
+    return net.linhas, [pa0, terra] + [net.no(CENTRO[r]) for r in ("COL1", "COMUM")] + [
+        net.no("I21"),
+        net.no("G9"),
+    ]
+
+
+# ---------- simular ----------
+
+
+def simula(spice, opcoes, t0, t1, passo=2 * PASSO_MAX, so_pa0=False):
+    """opcoes: argumentos de circuito(). Colunas do resultado: T, PA0, TERRA... I_ANTENA (so T e PA0 com so_pa0)."""
+    linhas, nos = circuito(**opcoes)
+    linhas += [".option reltol=1e-4 method=trap", f".tran {passo} {t1} {t0} {PASSO_MAX} uic", ".end"]
+    vetores = [f"v({n})" for n in nos if n != "0"] + ["i(vi)"]
+    a = spice.simula(linhas, vetores[:1] if so_pa0 else vetores)
+    assert a[-1, 0] > t1 * 0.999, ("parou antes do fim", a[-1, 0], spice.log[-5:])
+    if so_pa0 or "0" not in nos:
+        return a
+    return np.insert(a, TERRA, 0, axis=1)  # o no 0 nao se grava
+
+
+def repouso(spice, opcoes):
+    """Tensoes ja estabilizadas: 0,8 ms do circuito sem parasitas, duas vezes para acertar a fonte filtrada."""
+    iniciais = {}
     for _ in range(2):
-        a = sp.tran({**kw, "m": 0, "sinal": False, "ic0": ic}, 795e-6, 800e-6)
-        a = a[a[:, 0] >= 796e-6]
-        l1b, col, b2 = (a[:, i] - a[:, 2] for i in (5, 3, 6))
-        # 3,3 V atras de 1 ohm (fonte) + 100 ohm (R6): I = (vf - col)/2200
-        vf = ((3.3 - .001) / 101 + col.mean() / 2200) / (1 / 101 + 1 / 2200)
-        ic = {"C3": l1b.mean(), "C5": (col - b2).mean(), "C4": col.mean(), "C6": a[:, 1].mean(), "C8": vf, "C9": vf}
-    return ic
+        a = simula(spice, {**opcoes, "escala": 0, "sinal": False, "iniciais": iniciais}, 795e-6, 800e-6)
+        a = a[a[:, T] >= 796e-6]
+        l1b, col1, base2 = (a[:, i] - a[:, TERRA] for i in (L1B, COL1, BASE2))
+        # 3,3 V atras de 1 ohm (fonte) + 100 ohm (R6): I = (filtrada - col1) / 2200
+        filtrada = ((3.3 - 0.001) / 101 + col1.mean() / 2200) / (1 / 101 + 1 / 2200)
+        iniciais = {
+            "C3": l1b.mean(), "C5": (col1 - base2).mean(), "C4": col1.mean(), "C6": a[:, PA0].mean(),
+            "C8": filtrada, "C9": filtrada,
+        }  # fmt: skip
+    return iniciais
 
 
-def roda(caso, kw):
-    sp, ini = Spice(), time.time()
-    ic = repouso(sp, kw)
-    espera = 1000e-6 if kw.get("cj") else 400e-6 if kw.get("m") else 600e-6   # L2 fora do ponto muda a polarizacao, que leva 0,9 ms
-    a = sp.tran({**kw, "ic0": ic}, espera, espera + 100e-6)
-    np.save(caso + ".npy", a[(a[:, 0] >= espera) & (a[:, 0] < espera + 100e-6)])
-    print(f"{caso}: {time.time() - ini:.0f} s", flush=True)
+def roda(caso, opcoes):
+    """Simula 100 us depois de estabilizar e grava caso.npy na pasta atual."""
+    inicio = time.time()
+    spice = Spice()
+    iniciais = repouso(spice, opcoes)
+    espera = 600e-6
+    if opcoes.get("junta_pf"):
+        espera = 1000e-6  # L2 fora do ponto muda a polarizacao, que leva 0,9 ms
+    elif opcoes.get("escala"):
+        espera = 400e-6
+    a = simula(spice, {**opcoes, "iniciais": iniciais}, espera, espera + 100e-6)
+    np.save(caso + ".npy", a[(a[:, T] >= espera) & (a[:, T] < espera + 100e-6)])
+    print(f"{caso}: {time.time() - inicio:.0f} s", flush=True)
 
 
-CASOS = {"ideal": {}, "ideal_hfe200": dict(hfe=200), "placa": dict(m=1), "placa_metade": dict(m=.5), "placa_dobro": dict(m=2),
-         "cj05": dict(m=1, cj=.5), "cj1": dict(m=1, cj=1), "cj2": dict(m=1, cj=2),
-         "cj2_ajustada": dict(m=1, cj=2, ret=2), "placa_hfe200": dict(m=1, hfe=200),
-         "sem_lo": dict(m=1, lo=False, sinal=False), "sem_lo_dobro": dict(m=2, lo=False, sinal=False)}
+# ---------- medir ----------
 
 
-def tons(t, y, fs=TONS, deriva=False):         # minimos quadrados: a janela de 100 us nao separa tons a 10 kHz com janela de Hann
+def ajusta(t, y):
+    """Minimos quadrados: deriva (cubica) + tons. A janela de 100 us nao separa tons a 10 kHz por FFT."""
     u = (t - t.mean()) / np.ptp(t) * 2
-    todas = list(fs) + [60e3, 100e3]                             # intermodulacao vizinha
-    A = np.column_stack([u ** k for k in range(4)] + [z(2 * np.pi * f * t) for f in todas for z in (np.cos, np.sin)])
-    c = np.linalg.lstsq(A, y, rcond=None)[0]
-    if deriva:                                                   # quanto a media andou do comeco ao fim da janela
-        return 2 * (c[1] + c[3])
-    c = c[4:]
-    return np.array([c[2 * i] - 1j * c[2 * i + 1] for i in range(len(fs))])
+    todos = list(TONS) + [60e3, 100e3]  # os dois ultimos: intermodulacao vizinha
+    colunas = [u**k for k in range(4)]
+    colunas += [onda(2 * np.pi * f * t) for f in todos for onda in (np.cos, np.sin)]
+    c = np.linalg.lstsq(np.column_stack(colunas), y, rcond=None)[0]
+    return c[:4], c[4:]
+
+
+def tons(t, y):
+    """Amplitude complexa de cada um dos TONS."""
+    _, c = ajusta(t, y)
+    return np.array([c[2 * i] - 1j * c[2 * i + 1] for i in range(len(TONS))])
+
+
+def deriva(t, y):
+    """Quanto a media andou do comeco ao fim da janela."""
+    c, _ = ajusta(t, y)
+    return 2 * (c[1] + c[3])
+
+
+def amplitude(t, y, f):
+    janela = np.hanning(len(t)) * 2
+    return abs(2 * np.mean((y - y.mean()) * janela * np.exp(-2j * np.pi * f * t)))
 
 
 def mede(caso):
+    """Resumo de caso.npy: ganhos complexos, correntes em mA, tensoes DC em V, o resto em mV."""
     a = np.load(caso + ".npy")
-    t, pa0, col, com, ia = a[:, 0], a[:, 1] - a[:, 2], a[:, 3], a[:, 4], a[:, 7]
-    w = np.hanning(len(t)) * 2
-    g = lambda y, f: 2 * np.mean((y - y.mean()) * w * np.exp(-2j * np.pi * f * t))
-    return dict(G=tons(t, pa0) / E, ant=[abs(g(ia, f)) * 1e3 for f in (9e6, 27e6, 45e6)],
-                n27=abs(g(com, 27e6)) * 1e3, dc=pa0.mean(), dc1=col.mean(), pp=np.ptp(pa0) * 1e3, pa0_9=abs(g(pa0, 9e6)) * 1e3,
-                deriva=1e3 * tons(t, pa0, deriva=True))
+    t, pa0 = a[:, T], a[:, PA0] - a[:, TERRA]
+    return dict(
+        ganho=tons(t, pa0) / TENSAO_TOM,
+        antena=[amplitude(t, a[:, I_ANTENA], f) * 1e3 for f in (9e6, 27e6, 45e6)],
+        comum_27m=amplitude(t, a[:, COMUM], 27e6) * 1e3,
+        dc_pa0=pa0.mean(),
+        dc_q1=a[:, COL1].mean(),
+        pico_a_pico=np.ptp(pa0) * 1e3,
+        pa0_9m=amplitude(t, pa0, 9e6) * 1e3,
+        deriva=deriva(t, pa0) * 1e3,
+    )
+
+
+def mostra(caso):
+    r = mede(caso)
+    print(
+        f"{caso:13s} ganho", " ".join("%6.1f" % abs(z) for z in r["ganho"]),
+        "| antena mA 9/27/45", " ".join("%.3f" % z for z in r["antena"]),
+        "| comum 27M %.0f mV" % r["comum_27m"],
+        "| DC PA0 %.2f Q1 %.2f" % (r["dc_pa0"], r["dc_q1"]),
+        "| PA0 pp %.1f mV, 9M %.2f mV, deriva %.0f mV" % (r["pico_a_pico"], r["pa0_9m"], r["deriva"]),
+    )  # fmt: skip
+
+
+CASOS = {
+    "ideal": {},
+    "ideal_hfe200": dict(hfe=200),
+    "placa": dict(escala=1),
+    "placa_metade": dict(escala=0.5),
+    "placa_dobro": dict(escala=2),
+    "placa_hfe200": dict(escala=1, hfe=200),
+    "cj05": dict(escala=1, junta_pf=0.5),
+    "cj1": dict(escala=1, junta_pf=1),
+    "cj2": dict(escala=1, junta_pf=2),
+    "cj2_ajustada": dict(escala=1, junta_pf=2, compensado_pf=2),
+    "sem_lo": dict(escala=1, oscilador=False, sinal=False),
+    "sem_lo_dobro": dict(escala=2, oscilador=False, sinal=False),
+}
+
+
+def roda_todos(casos, pasta):
+    """Um processo por caso, ate 6 de cada vez."""
+    fila, vivos = list(casos), {}
+    limite = max(1, min(6, (os.cpu_count() or 4) // 2))
+    while fila or vivos:
+        while fila and len(vivos) < limite:
+            caso = fila.pop(0)
+            vivos[caso] = subprocess.Popen([sys.executable, os.path.abspath(__file__), pasta, "--um", caso])
+        for caso in [c for c, p in vivos.items() if p.poll() is not None]:
+            if vivos.pop(caso).returncode:
+                print("FALHOU", caso)
+        time.sleep(0.2)
 
 
 if __name__ == "__main__":
-    pasta = sys.argv[1]
+    pasta, pedidos = sys.argv[1], sys.argv[2:]
     os.makedirs(pasta, exist_ok=True)
-    if len(sys.argv) > 3 and sys.argv[2] == "--um":
+    if pedidos[:1] == ["--um"]:
         os.chdir(pasta)
-        roda(sys.argv[3], CASOS[sys.argv[3]])
+        roda(pedidos[1], CASOS[pedidos[1]])
         sys.exit()
-    casos = sys.argv[2:] or list(CASOS)
-    fila, vivos, ini = list(casos), {}, time.time()
-    while fila or vivos:
-        while fila and len(vivos) < max(1, min(6, (os.cpu_count() or 4) // 2)):
-            c = fila.pop(0)
-            vivos[c] = subprocess.Popen([sys.executable, os.path.abspath(__file__), pasta, "--um", c])
-        for c in [c for c, p in vivos.items() if p.poll() is not None]:
-            if vivos.pop(c).returncode:
-                print("FALHOU", c)
-        time.sleep(.2)
-    print("tempo %.0f s" % (time.time() - ini))
+    pedidos = pedidos or list(CASOS)
+    roda_todos(pedidos, pasta)
     os.chdir(pasta)
-    cap = sorted(capacitancias().items(), key=lambda x: -x[1])
-    print("capacitancias (pF):", ", ".join(f"{a}-{b} {c:.2f}" for (a, b), c in cap[:14]))
-    print("PA0-COMUM %.4f pF, PA0-PA6 %.4f pF" % tuple(next(c for k, c in cap if set(k) == s) for s in ({"PA0", "COMUM"}, {"PA0", "PA6"})))
-    print("indutancias (nH):", ", ".join(f"{nome(a)}-{nome(b)} {l:.1f}" for a, b, l in sorted(trechos(), key=lambda x: -x[2])[:10]))
-    for c in casos:
-        r = mede(c)
-        print(f"{c:13s} ganho", " ".join("%6.1f" % abs(z) for z in r["G"]), "| antena mA 9/27/45", " ".join("%.3f" % z for z in r["ant"]),
-              "| comum 27M %.0f mV | DC PA0 %.2f Q1 %.2f | PA0 pp %.1f mV, 9M %.2f mV, deriva %.0f mV" % (r["n27"], r["dc"], r["dc1"], r["pp"], r["pa0_9"], r["deriva"]))
+    parasitas.mostra()
+    for caso in pedidos:
+        mostra(caso)
