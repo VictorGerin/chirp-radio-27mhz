@@ -1,10 +1,10 @@
 #include "serial.h"
 #include "placa.h"
 
-#define FILA_N 512                 /* potencia de 2 */
+#define TAM_FILA 512               /* potencia de 2 */
 
-static char fila[FILA_N];
-static volatile uint32_t posto, tirado;                  /* contam sem parar */
+static char fila[TAM_FILA];
+static volatile uint32_t colocadas, retiradas;           /* contam sem parar */
 
 void serial_inicia(void)
 {
@@ -16,43 +16,43 @@ void serial_inicia(void)
 
 void USART1_IRQHandler(void)
 {
-    if (tirado != posto) {
-        USART1->DR = (uint8_t)fila[tirado % FILA_N];
-        tirado++;
+    if (retiradas != colocadas) {
+        USART1->DR = (uint8_t)fila[retiradas % TAM_FILA];
+        retiradas++;
     }
-    if (tirado == posto) USART1->CR1 &= ~USART_CR1_TXEIE;
+    if (retiradas == colocadas) USART1->CR1 &= ~USART_CR1_TXEIE;
 }
 
-void serial_txt(const char *s)
+void serial_txt(const char *texto)
 {
-    for (; *s && posto - tirado < FILA_N; s++) {
-        fila[posto % FILA_N] = *s;
-        posto++;
+    for (; *texto && colocadas - retiradas < TAM_FILA; texto++) {
+        fila[colocadas % TAM_FILA] = *texto;
+        colocadas++;
     }
     __disable_irq();
-    if (tirado != posto) USART1->CR1 |= USART_CR1_TXEIE;
+    if (retiradas != colocadas) USART1->CR1 |= USART_CR1_TXEIE;
     __enable_irq();
 }
 
-void serial_num(int32_t v, int casas)
+void serial_num(int32_t valor, int casas)
 {
-    char b[14];
-    int i = sizeof b;
-    uint32_t u = v < 0 ? 0u - (uint32_t)v : (uint32_t)v;
-    b[--i] = 0;
-    for (int k = 0; u || k <= casas; k++) {              /* do ultimo algarismo para o primeiro */
-        if (k == casas && casas) b[--i] = '.';
-        b[--i] = (char)('0' + u % 10);
-        u /= 10;
+    char texto[14];
+    int comeco = sizeof texto;
+    uint32_t resto = valor < 0 ? 0u - (uint32_t)valor : (uint32_t)valor;
+    texto[--comeco] = 0;
+    for (int k = 0; resto || k <= casas; k++) {          /* do ultimo algarismo para o primeiro */
+        if (k == casas && casas) texto[--comeco] = '.';
+        texto[--comeco] = (char)('0' + resto % 10);
+        resto /= 10;
     }
-    if (v < 0) b[--i] = '-';
-    serial_txt(b + i);
+    if (valor < 0) texto[--comeco] = '-';
+    serial_txt(texto + comeco);
 }
 
-void serial_item(const char *rotulo, int32_t v, int casas)
+void serial_item(const char *rotulo, int32_t valor, int casas)
 {
     serial_txt(rotulo);
-    serial_num(v, casas);
+    serial_num(valor, casas);
 }
 
 int serial_le(void)

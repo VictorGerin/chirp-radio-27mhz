@@ -69,7 +69,7 @@ C99, só inteiros, sem biblioteca nem malloc. Os mesmos arquivos compilam no PC 
 1. `radio_adc` (interrupção do DMA): 8 amostras viram um I e um Q; elimina o nível contínuo. Guarda 2048 pontos em memória circular: 1,6 chirp no SF8, 3,2 no SF7.
 2. `radio_janela`: FIR de 45 pontos (Remez), com a conversão para volts embutida, saída em Q16; chirp inverso; correção dos cristais.
 3. `radio_fft`: 256 ou 128 pontos, 32 bits, sem estouro.
-4. `radio_processa`: estados BUSCA, CONFIRMA e DADOS, uma função para cada, com rastreio da fração pela FFT. Examina no máximo uma janela por chamada e responde `RADIO_FALTA_SINAL`, `RADIO_FEZ_PASSO` ou `RADIO_TEM_PACOTE`.
+4. `radio_processa`: estados BUSCA, CONFIRMA e DADOS, uma função para cada, com rastreio da fração pela FFT. Examina no máximo uma janela por chamada e responde `RADIO_FALTA_SINAL`, `RADIO_EXAMINOU_JANELA` ou `RADIO_TEM_PACOTE`.
 5. `pacote_monta` (em `pacote.c`): monta os chirps a transmitir.
 
 **Pacote:** sobe | sobe | desce | tamanho ×3 | dados | CRC em 2 símbolos | correção em 4 símbolos por bloco. O valor de cada símbolo é a posição do chirp.
@@ -192,7 +192,7 @@ Simulado em Python (`historico/simulacoes/disc/tok.py`), **ainda não escrito em
 - Os erros para as posições vizinhas a 150 m vinham de somar as duas partes do chirp sem a fase, não do rádio.
 - Um módulo não consegue ouvir a própria colisão: a fala dele cobre o outro.
 
-- O receptor parava de receber depois de 3,5 minutos ligado, porque o relógio interno (`inicio_q8`) estourava os 32 bits. Agora tem 64 bits.
+- O receptor parava de receber depois de 3,5 minutos ligado, porque o relógio interno (`proximo_chirp_q8`) estourava os 32 bits. Agora tem 64 bits.
 - O circuito não precisa de 5 V. Trocando só R2 de 220 kΩ para 100 kΩ, o ganho em 3,3 V fica perto do que era em 5 V (268 contra 299).
 
 ## 11. Pastas

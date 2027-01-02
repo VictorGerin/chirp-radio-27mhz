@@ -62,21 +62,21 @@ def marca_chirps(ax, textos, com_texto):
     ax.axvline(len(textos) * TS * 1e3, color="gray", lw=0.6)
 
 
-def barras_da_fft(z, tipos):
+def barras_da_fft(z, sentidos):
     """Cada chirp vezes o chirp inverso e a FFT: devolve a forca de todas as posicoes, uma coluna por chirp."""
     t = np.arange(AMOSTRAS_CHIRP) / FS
     colunas = []
-    for k, tipo in enumerate(tipos):
+    for k, sentido in enumerate(sentidos):
         a = round((INICIO + k * TS) * FS)
-        tom = z[a : a + AMOSTRAS_CHIRP] * np.exp(-2j * np.pi * fase_chirp(0, tipo > 0, t))
+        tom = z[a : a + AMOSTRAS_CHIRP] * np.exp(-2j * np.pi * fase_chirp(0, sentido > 0, t))
         colunas.append(abs(np.fft.fft(tom[::40])))  # 1 de cada 40 leituras = largura do canal
     return np.array(colunas).T
 
 
 def main(palavras):
-    posicoes, tipos = monta(bytes(palavras))
+    posicoes, sentidos = monta(bytes(palavras))
     textos = legendas(posicoes, palavras)
-    limpo = recebido(posicoes, tipos, inicio=INICIO, sobra=SOBRA)
+    limpo = recebido(posicoes, sentidos, inicio=INICIO, sobra=SOBRA)
     leituras = le_adc(sinal_na_antena(DISTANCIA) * GANHO * limpo.real, np.random.default_rng(1))
     pacotes = Receptor().ouve(leituras)
     lido = [list(p.dados) for p in pacotes]
@@ -86,7 +86,7 @@ def main(palavras):
     filtro = firwin(801, 8.2e3, fs=FS)  # so o canal, no lugar do FIR do radio.c
     ruidoso = no_centro(leituras / 4095 * VCC - REPOUSO)
     canal = 2 * oaconvolve(ruidoso, filtro, "same")
-    barras = barras_da_fft(canal, tipos)
+    barras = barras_da_fft(canal, sentidos)
     achadas = barras.argmax(0)
     print("maior barra de cada chirp:", achadas.tolist())
 
@@ -99,7 +99,7 @@ def main(palavras):
     ax[2].legend(loc="upper right")
     ax[2].set(ylabel="mV no PA0")
     ax[2].set_title("3. I e Q recebidos, depois do filtro do canal", loc="left", fontsize=11)
-    bordas = np.arange(len(tipos) + 1) * TS * 1e3
+    bordas = np.arange(len(sentidos) + 1) * TS * 1e3
     ax[3].pcolormesh(bordas, np.arange(NPOS + 1) - 0.5, barras / barras.max(0), cmap="Blues", vmin=0, vmax=1, rasterized=True)
     for k, posicao in enumerate(achadas):
         ax[3].annotate(f"{posicao}", ((k + 0.5) * TS * 1e3, posicao), (0, 7), textcoords="offset points", ha="center",
@@ -108,11 +108,11 @@ def main(palavras):
     ax[3].set_title("4. Chirp inverso + FFT: a barra mais forte é a posição onde o chirp começou, que é o próprio valor", loc="left", fontsize=11)
     for k, a in enumerate(ax):
         marca_chirps(a, textos, k < 2)
-    ax[3].set_xlim(-INICIO * 1e3, len(tipos) * TS * 1e3 + 6)
+    ax[3].set_xlim(-INICIO * 1e3, len(sentidos) * TS * 1e3 + 6)
     ax[3].xaxis.set_major_locator(MultipleLocator(20))
     texto = ", ".join(map(str, palavras))
-    duracao = f"{len(tipos) * TS * 1e3:.1f}".replace(".", ",")
-    fig.suptitle(f"Um pacote completo com 4 palavras: {texto}   ({len(tipos)} chirps, {duracao} ms)", fontsize=14)
+    duracao = f"{len(sentidos) * TS * 1e3:.1f}".replace(".", ",")
+    fig.suptitle(f"Um pacote completo com 4 palavras: {texto}   ({len(sentidos)} chirps, {duracao} ms)", fontsize=14)
     fig.tight_layout(rect=(0, 0, 1, 0.985))
     fig.savefig(GRAFICO, dpi=100)
 

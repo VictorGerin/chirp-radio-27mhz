@@ -47,7 +47,7 @@ def fase_chirp(posicao, sobe, t):
     return f0 * t + BW / TS / 2 * t * t - BW * np.maximum(t - volta, 0)
 
 
-def onda(posicoes, tipos, n, inicio=0.0, ppm_tx=0.0, ppm_rx=0.0):
+def onda(posicoes, sentidos, n, inicio=0.0, ppm_tx=0.0, ppm_rx=0.0):
     """Pacote ideal visto pelo ADC do receptor: (fase em voltas, 1 enquanto ha sinal), n amostras.
 
     ppm_tx e ppm_rx sao os erros dos dois cristais.
@@ -56,9 +56,9 @@ def onda(posicoes, tipos, n, inicio=0.0, ppm_tx=0.0, ppm_rx=0.0):
     fase = np.zeros(n)
     k = np.floor(t / TS).astype(int)
     ligado = (k >= 0) & (k < len(posicoes))
-    for q, (posicao, tipo) in enumerate(zip(posicoes, tipos)):
+    for q, (posicao, sentido) in enumerate(zip(posicoes, sentidos)):
         a, b = np.searchsorted(t, [q * TS, (q + 1) * TS])
-        fase[a:b] = fase_chirp(posicao, tipo > 0, t[a:b] - q * TS)
+        fase[a:b] = fase_chirp(posicao, sentido > 0, t[a:b] - q * TS)
     desvio = PORTADORA * (ppm_tx - ppm_rx) * 1e-6
     return fase + FI * t + desvio * t, ligado
 

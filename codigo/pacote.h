@@ -30,13 +30,14 @@
 #define MAX_QUADRO  (N_TAMANHO + MAX_DADOS + N_CRC + 2 * N_CORRECAO)
 #define MAX_CHIRPS  (N_PREAMBULO + MAX_QUADRO)
 
-/* Transmissao: devolve quantos chirps mandar, ou 0 se n > MAX_DADOS.
- * simb[i] = posicao inicial do chirp; tipo[i] = +1 sobe, -1 desce. */
-int pacote_monta(const uint8_t *dados, int n, uint8_t *simb, int8_t *tipo);
+/* Transmissao: devolve quantos chirps mandar, ou 0 se n_dados > MAX_DADOS.
+ * Para cada chirp i: posicoes[i] = onde ele comeca na faixa, de 0 a NPOS-1, que e o valor
+ * transmitido; sentidos[i] = +1 sobe, -1 desce. */
+int pacote_monta(const uint8_t *dados, int n_dados, uint8_t *posicoes, int8_t *sentidos);
 
 /* Recepcao. Os dados estao em quadro[N_TAMANHO] em diante. */
 int pacote_tamanho(const uint8_t *quadro);   /* dos 3 primeiros simbolos; -1 = os 3 diferentes */
-int pacote_quadro(int n);                    /* simbolos do quadro que leva n dados */
+int pacote_quadro(int n_dados);              /* simbolos do quadro que leva n_dados */
 /* conserta o que der; devolve quantos simbolos estavam errados, ou -1 se o CRC nao confere */
-int pacote_confere(uint8_t *quadro, int n);
+int pacote_confere(uint8_t *quadro, int n_dados);
 #endif

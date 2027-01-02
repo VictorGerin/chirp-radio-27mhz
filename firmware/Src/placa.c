@@ -4,12 +4,12 @@
 #include "fala.h"
 #include "serial.h"
 
-volatile uint32_t ms;
+volatile uint32_t agora_ms;
 
 /* chamada pelo codigo de partida, antes de main */
 void SystemInit(void) { SCB->VTOR = FLASH_BASE; }
 
-void SysTick_Handler(void) { ms++; }
+void SysTick_Handler(void) { agora_ms++; }
 
 /* cristal de 8 MHz x 9 = 72 MHz */
 static int relogio(void)
@@ -54,11 +54,11 @@ void led(int aceso) { GPIOC->BSRR = aceso ? 1u << (13 + 16) : 1u << 13; }
 
 uint32_t placa_serie(void)
 {
-    const uint32_t *u = (const uint32_t *)UID_BASE;
-    uint32_t h = 2166136261u;                            /* FNV-1a, byte a byte */
+    const uint32_t *numero = (const uint32_t *)UID_BASE;
+    uint32_t mistura = 2166136261u;                      /* FNV-1a, byte a byte */
     for (int i = 0; i < 3; i++)
-        for (int b = 0; b < 32; b += 8) h = (h ^ ((u[i] >> b) & 255)) * 16777619u;
-    return h ^ (h >> 15);
+        for (int bit = 0; bit < 32; bit += 8) mistura = (mistura ^ ((numero[i] >> bit) & 255)) * 16777619u;
+    return mistura ^ (mistura >> 15);
 }
 
 int placa_inicia(void)

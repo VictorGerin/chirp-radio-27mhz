@@ -4,60 +4,63 @@
 /* Uma troca de fase (1/8 de volta) vale NPOS/4 * TX_AMOSTRA unidades. Assim a frequencia de
  * cada amostra do chirp e um numero inteiro por tique, e a fase do chirp inteiro sai exata:
  * centro = 40 trocas por amostra; de ponta a ponta, NPOS degraus de 2. */
-#define TROCA  (NPOS / 4 * TX_AMOSTRA)
-#define CENTRO (NPOS / 4 * 40)
+#define FASE_DA_TROCA (NPOS / 4 * TX_AMOSTRA)
+#define FREQ_CENTRO   (NPOS / 4 * 40)                    /* fase por tique no centro do canal */
 
-/* avanco de fase por tique na amostra atual, isto e, a frequencia */
-static int32_t passo(const tx_t *t)
+/* a frequencia na amostra atual */
+static int32_t calcula_fase_por_tique(const tx_t *tx)
 {
-    if (t->chirp >= t->n) return CENTRO;
-    if (t->tipo[t->chirp] > 0)
-        return CENTRO + 2 * ((t->amostra + t->simb[t->chirp]) & (NPOS - 1)) - (NPOS - 1);
-    return CENTRO - 2 * t->amostra + (NPOS - 1);
+    if (tx->chirp >= tx->n_chirps) return FREQ_CENTRO;
+    if (tx->sentidos[tx->chirp] > 0)
+        return FREQ_CENTRO + 2 * ((tx->amostra + tx->posicoes[tx->chirp]) & (NPOS - 1)) - (NPOS - 1);
+    return FREQ_CENTRO - 2 * tx->amostra + (NPOS - 1);
 }
 
 /* o intervalo de fala que chega mais perto da proxima troca de fase */
-static int32_t intervalo(const tx_t *t)
+static int32_t escolhe_intervalo(const tx_t *tx)
 {
-    int32_t p = TX_MENOR;
-    while (p < TX_MAIOR && t->passo * (p + TX_CICLO / 2) < t->resta) p += TX_CICLO;
-    return p;
+    int32_t intervalo = TX_MENOR;
+    while (intervalo < TX_MAIOR && tx->fase_por_tique * (intervalo + TX_CICLO / 2) < tx->fase_ate_troca)
+        intervalo += TX_CICLO;
+    return intervalo;
 }
 
-static void proxima_amostra(tx_t *t)
+static void proxima_amostra(tx_t *tx)
 {
-    int32_t velho = t->passo;
-    if (++t->amostra == NPOS) {
-        t->amostra = 0;
-        t->chirp++;
+    int32_t anterior = tx->fase_por_tique;
+    if (++tx->amostra == NPOS) {
+        tx->amostra = 0;
+        tx->chirp++;
     }
-    t->passo = passo(t);
-    t->resta += (t->passo - velho) * t->tiques;          /* tiques <= 0: o que passou */
-    t->tiques += TX_AMOSTRA;
+    tx->fase_por_tique = calcula_fase_por_tique(tx);
+    /* o ultimo intervalo passou um pouco do fim da amostra (tiques_na_amostra <= 0):
+     * refaz a conta desses tiques com a frequencia nova */
+    tx->fase_ate_troca += (tx->fase_por_tique - anterior) * tx->tiques_na_amostra;
+    tx->tiques_na_amostra += TX_AMOSTRA;
 }
 
-void tx_inicia(tx_t *t, const uint8_t *simb, const int8_t *tipo, int n)
+void tx_inicia(tx_t *tx, const uint8_t *posicoes, const int8_t *sentidos, int n_chirps)
 {
-    t->simb = simb;
-    t->tipo = tipo;
-    t->n = (uint16_t)n;
-    t->chirp = t->amostra = 0;
-    t->tiques = TX_AMOSTRA;
-    t->resta = TROCA;
-    t->passo = passo(t);
+    tx->posicoes = posicoes;
+    tx->sentidos = sentidos;
+    tx->n_chirps = (uint16_t)n_chirps;
+    tx->chirp = tx->amostra = 0;
+    tx->tiques_na_amostra = TX_AMOSTRA;
+    tx->fase_ate_troca = FASE_DA_TROCA;
+    tx->fase_por_tique = calcula_fase_por_tique(tx);
 }
 
-int tx_gera(tx_t *t, uint16_t *recarga, int k)
+int tx_gera(tx_t *tx, uint16_t *recargas, int quantas)
 {
-    int fala = 0;
-    while (fala < k && t->chirp < t->n) {
-        int32_t p = intervalo(t);
-        recarga[fala++] = (uint16_t)(p - 1);
+    int de_fala = 0;
+    while (de_fala < quantas && tx->chirp < tx->n_chirps) {
+        int32_t intervalo = escolhe_intervalo(tx);
+        recargas[de_fala++] = (uint16_t)(intervalo - 1);
         /* o erro do arredondamento passa para o intervalo seguinte, sem sorteio */
-        t->resta += TROCA - t->passo * p;
-        t->tiques -= p;
-        if (t->tiques <= 0) proxima_amostra(t);
+        tx->fase_ate_troca += FASE_DA_TROCA - tx->fase_por_tique * intervalo;
+        tx->tiques_na_amostra -= intervalo;
+        if (tx->tiques_na_amostra <= 0) proxima_amostra(tx);
     }
-    for (int i = fala; i < k; i++) recarga[i] = TX_REPOUSO - 1;
-    return fala;
+    for (int i = de_fala; i < quantas; i++) recargas[i] = TX_REPOUSO - 1;
+    return de_fala;
 }

@@ -28,11 +28,11 @@ def testa_lote(distancia, semente, n_dados, pacotes):
     certos = intactos = falsos = 0
     for _ in range(pacotes):
         dados = bytes(sorteio.integers(0, NPOS, n_dados, dtype=np.uint8))
-        posicoes, tipos = monta(dados)
+        posicoes, sentidos = monta(dados)
         ppm_tx, ppm_rx = sorteio.uniform(-MAX_PPM, MAX_PPM, 2)
         inicio = sorteio.uniform(0.003, 0.02)
         n = int((inicio + len(posicoes) * TS + 2 * TS + 0.008) * FS) // 640 * 640
-        fase, ligado = onda(posicoes, tipos, n, inicio, ppm_tx, ppm_rx)
+        fase, ligado = onda(posicoes, sentidos, n, inicio, ppm_tx, ppm_rx)
         v = amplitude * ligado * np.cos(2 * np.pi * (fase + sorteio.random()))
         ouvidos = receptor.ouve(le_adc(v, sorteio))
         certos += any(p.dados == dados for p in ouvidos)

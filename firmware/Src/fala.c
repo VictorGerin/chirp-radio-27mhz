@@ -8,16 +8,16 @@
 
 #define METADE 128                 /* intervalos, cerca de 0,2 ms */
 
-volatile uint32_t fala_ciclos, fala_atrasos;
+volatile uint32_t fala_max_ciclos, fala_atrasos;
 
 static uint16_t tx_mem[2 * METADE];
-static int      tx_cheio[2];       /* quantos intervalos de fala ha em cada metade */
+static int      tx_de_fala[2];     /* quantos intervalos de fala ha em cada metade */
 static tx_t     tx;
-static uint8_t  tx_simb[MAX_CHIRPS];
-static int8_t   tx_tipo[MAX_CHIRPS];
+static uint8_t  tx_posicoes[MAX_CHIRPS];
+static int8_t   tx_sentidos[MAX_CHIRPS];
 static volatile int tx_ligado;
 
-static void enche(int metade) { tx_cheio[metade] = tx_gera(&tx, tx_mem + metade * METADE, METADE); }
+static void enche(int metade) { tx_de_fala[metade] = tx_gera(&tx, tx_mem + metade * METADE, METADE); }
 
 void fala_inicia(void)
 {
@@ -45,10 +45,10 @@ void fala_inicia(void)
     NVIC_EnableIRQ(DMA1_Channel2_IRQn);
 }
 
-void fala(const uint8_t *dados, int n)
+void fala(const uint8_t *dados, int n_dados)
 {
-    if (tx_ligado || n > MAX_DADOS) return;
-    tx_inicia(&tx, tx_simb, tx_tipo, pacote_monta(dados, n, tx_simb, tx_tipo));
+    if (tx_ligado || n_dados > MAX_DADOS) return;
+    tx_inicia(&tx, tx_posicoes, tx_sentidos, pacote_monta(dados, n_dados, tx_posicoes, tx_sentidos));
     enche(0);
     enche(1);
     tx_ligado = 1;
@@ -73,14 +73,14 @@ void DMA1_Channel2_IRQHandler(void)
 {
     const uint32_t as_duas = DMA_ISR_HTIF2 | DMA_ISR_TCIF2;
     uint32_t inicio = ciclos(), aviso = DMA1->ISR & as_duas;
-    int saiu = aviso == DMA_ISR_TCIF2;                   /* metade que acabou de sair */
+    int que_saiu = aviso == DMA_ISR_TCIF2;               /* metade que acabou de sair */
     DMA1->IFCR = aviso;
     if (aviso == as_duas) fala_atrasos++;
     if (!tx_ligado) return;
-    if (tx_cheio[!saiu] == 0) {                          /* a outra metade ja e so repouso */
+    if (tx_de_fala[!que_saiu] == 0) {                    /* a outra metade ja e so repouso */
         cala();
         return;
     }
-    enche(saiu);
-    cronometra(&fala_ciclos, inicio);
+    enche(que_saiu);
+    cronometra(&fala_max_ciclos, inicio);
 }

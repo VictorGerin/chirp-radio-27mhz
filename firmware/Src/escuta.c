@@ -4,13 +4,13 @@
 #include "placa.h"
 
 radio_t radio;
-volatile uint16_t adc_mem[ADC_N];
-volatile uint32_t escuta_ciclos;
+volatile uint16_t adc_mem[ADC_LEITURAS];
+volatile uint32_t escuta_max_ciclos;
 
 static void calibra(void)
 {
     ADC1->CR2 = ADC_CR2_ADON;
-    for (uint32_t t = ms; ms - t < 2; ) ;                /* o ADC acorda */
+    for (uint32_t comeco = agora_ms; agora_ms - comeco < 2; ) ; /* o ADC acorda */
     ADC1->CR2 |= ADC_CR2_RSTCAL;
     while (ADC1->CR2 & ADC_CR2_RSTCAL) ;
     ADC1->CR2 |= ADC_CR2_CAL;
@@ -28,7 +28,7 @@ void escuta_inicia(void)
 
     DMA1_Channel1->CPAR = (uint32_t)&ADC1->DR;
     DMA1_Channel1->CMAR = (uint32_t)adc_mem;
-    DMA1_Channel1->CNDTR = ADC_N;
+    DMA1_Channel1->CNDTR = ADC_LEITURAS;
     DMA1_Channel1->CCR = DMA_CCR_PL_1 | DMA_CCR_MSIZE_0 | DMA_CCR_PSIZE_0 | DMA_CCR_MINC | DMA_CCR_CIRC
                        | DMA_CCR_HTIE | DMA_CCR_TCIE | DMA_CCR_EN;
     NVIC_SetPriority(DMA1_Channel1_IRQn, 1);
@@ -42,7 +42,7 @@ void DMA1_Channel1_IRQHandler(void)
 {
     uint32_t inicio = ciclos(), aviso = DMA1->ISR & (DMA_ISR_HTIF1 | DMA_ISR_TCIF1);
     DMA1->IFCR = aviso;
-    if (aviso & DMA_ISR_HTIF1) radio_adc(&radio, adc_mem, ADC_N / 2);
-    if (aviso & DMA_ISR_TCIF1) radio_adc(&radio, adc_mem + ADC_N / 2, ADC_N / 2);
-    cronometra(&escuta_ciclos, inicio);
+    if (aviso & DMA_ISR_HTIF1) radio_adc(&radio, adc_mem, ADC_LEITURAS / 2);
+    if (aviso & DMA_ISR_TCIF1) radio_adc(&radio, adc_mem + ADC_LEITURAS / 2, ADC_LEITURAS / 2);
+    cronometra(&escuta_max_ciclos, inicio);
 }

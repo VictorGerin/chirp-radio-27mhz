@@ -45,13 +45,13 @@ def com_oscilador(nivel):
     return nivel * OSCILADOR[np.arange(len(nivel)) & 7]
 
 
-def recebido(posicoes, tipos, ppm=0.0, inicio=0.004, sobra=0.02):
+def recebido(posicoes, sentidos, ppm=0.0, inicio=0.004, sobra=0.02):
     """I + jQ (amplitude 1) no PA0 do outro modulo, nos instantes do ADC dele. ppm = diferenca dos cristais."""
 
     def repouso(segundos):
         return np.full(int(segundos * CLOCK) // TIQUES_AMOSTRA, TIQUES_AMOSTRA)
 
-    todos = np.concatenate([repouso(inicio), intervalos(posicoes, tipos), repouso(sobra)])
+    todos = np.concatenate([repouso(inicio), intervalos(posicoes, sentidos), repouso(sobra)])
     z = com_oscilador(nivel_pa6(todos))
     z /= abs(z[:800].mean())
     for _ in range(2):
@@ -70,10 +70,10 @@ def testa_lote(distancia, semente):
     sorteio = np.random.default_rng([semente, distancia])
     amplitude = sinal_na_antena(distancia) * GANHO
     dados = bytes(sorteio.integers(0, NPOS, 6, dtype=np.uint8))
-    posicoes, tipos = monta(dados)
+    posicoes, sentidos = monta(dados)
     ppm = sorteio.uniform(-MAX_PPM, MAX_PPM)
-    z = recebido(posicoes, tipos, ppm, sorteio.uniform(0.003, 0.012))
-    fase, ligado = onda(posicoes, tipos, len(z), inicio=0.005, ppm_tx=ppm)
+    z = recebido(posicoes, sentidos, ppm, sorteio.uniform(0.003, 0.012))
+    fase, ligado = onda(posicoes, sentidos, len(z), inicio=0.005, ppm_tx=ppm)
     certos = [0, 0]
     for _ in range(PACOTES):
         giro = np.exp(2j * np.pi * sorteio.random())
@@ -138,15 +138,15 @@ def desenha_erro_de_fase(ax, z, fase):
 
 
 def grafico(arquivo):
-    posicoes, tipos = monta(bytes([40]))
-    z = recebido(posicoes, tipos, inicio=0.004)
+    posicoes, sentidos = monta(bytes([40]))
+    z = recebido(posicoes, sentidos, inicio=0.004)
     k0 = int(0.004 * FS)
     no_centro = z * np.exp(-2j * np.pi * np.arange(len(z)) / 8)  # leva o centro do canal para 0
-    fase, _ = onda(posicoes, tipos, len(posicoes) * AMOSTRAS_CHIRP)
+    fase, _ = onda(posicoes, sentidos, len(posicoes) * AMOSTRAS_CHIRP)
     fig, ax = plt.subplots(2, 2, figsize=(14, 9), facecolor="white")
     desenha_iq(ax[0, 0], no_centro, k0)
     desenha_frequencia(ax[0, 1], no_centro)
-    desenha_espectro(ax[1, 0], intervalos(posicoes, tipos))
+    desenha_espectro(ax[1, 0], intervalos(posicoes, sentidos))
     erro = desenha_erro_de_fase(ax[1, 1], z[k0:], fase)
     fig.tight_layout()
     fig.savefig(arquivo, dpi=90)
@@ -154,8 +154,8 @@ def grafico(arquivo):
 
 
 if __name__ == "__main__":
-    posicoes, tipos = monta(bytes(range(24)))
-    tiques = intervalos(posicoes, tipos)
+    posicoes, sentidos = monta(bytes(range(24)))
+    tiques = intervalos(posicoes, sentidos)
     print("intervalos usados:", sorted(set(tiques.tolist())))
     print("tempo por chirp: %.4f ms" % (tiques.sum() / len(posicoes) / CLOCK * 1e3))
     grafico(GRAFICO)

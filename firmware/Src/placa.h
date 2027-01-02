@@ -5,20 +5,20 @@
 #include <stdint.h>
 #include "stm32f1xx.h"
 
-extern volatile uint32_t ms;       /* milissegundos desde que ligou                */
+extern volatile uint32_t agora_ms; /* milissegundos desde que ligou                */
 
 int      placa_inicia(void);       /* liga tudo; 0 = o cristal de 8 MHz nao funcionou */
 void     led(int aceso);
 uint32_t placa_serie(void);        /* numero de serie do STM32 embaralhado         */
 
-/* o instante t (em ms) ja chegou? */
-static inline int passou(uint32_t t) { return (int32_t)(ms - t) >= 0; }
+/* esse instante (em ms) ja chegou? */
+static inline int passou(uint32_t instante) { return (int32_t)(agora_ms - instante) >= 0; }
 
 /* cronometro em ciclos de 72 MHz: guarda em *maior a maior duracao vista */
 static inline uint32_t ciclos(void) { return DWT->CYCCNT; }
 static inline void cronometra(volatile uint32_t *maior, uint32_t inicio)
 {
-    uint32_t c = ciclos() - inicio;
-    if (c > *maior) *maior = c;
+    uint32_t duracao = ciclos() - inicio;
+    if (duracao > *maior) *maior = duracao;
 }
 #endif
