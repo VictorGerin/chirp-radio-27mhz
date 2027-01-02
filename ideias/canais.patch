@@ -1,0 +1,856 @@
+diff --git a/codigo/canal.c b/codigo/canal.c
+new file mode 100644
+index 0000000..ef22757
+--- /dev/null
++++ b/codigo/canal.c
+@@ -0,0 +1,36 @@
++#include "canal.h"
++#include "tx.h"
++
++int canal_trocas(int canal)
++{
++    static const uint8_t trocas[N_CANAIS] = { 30, 40, 50, 70, 80, 90 };
++    return trocas[canal - 1];
++}
++
++/* Cada troca e calculada direto do instante ideal, sem depender da anterior: por isso a tabela
++ * fecha em circulo. A troca numero k precisa cair num tique que de resto 5 * (k + 1) na divisao
++ * por 8; entre esses, escolhe o mais perto do ideal. Erro maximo: 4 tiques. */
++void canal_gera(int canal, void (*recebe)(uint16_t dois_bytes))
++{
++    const uint32_t uma_troca = NPOS / 4 * TX_AMOSTRA;    /* 1/8 de volta, na unidade de tx.c */
++    const uint32_t centro = (uint32_t)(NPOS / 4 * canal_trocas(canal));
++    /* a ultima troca do chirp, contada a partir do fim: e a anterior a primeira */
++    uint32_t f = centro + NPOS - 1;
++    int32_t anterior = -(int32_t)((uma_troca / 2 + 4 * f) / (8 * f) * 8);
++    uint32_t falta = uma_troca / 2, resto = 0;           /* fase ate a proxima troca, a partir desta amostra */
++    uint32_t guardado = 0, quantas = 0;
++
++    for (int amostra = 0; amostra < NPOS; amostra++) {
++        f = centro + 2 * (uint32_t)amostra - (NPOS - 1); /* fase por tique nesta amostra */
++        for (; falta < f * TX_AMOSTRA; falta += uma_troca) {
++            resto = (resto + 5) & 7;
++            int32_t tique = (int32_t)((falta + (12 - resto) * f) / (8 * f)) * 8 - 8 + (int32_t)resto;
++            uint32_t recarga = (uint32_t)(tique - anterior - 1);
++            anterior = tique;
++            if (quantas++ & 1) recebe((uint16_t)(guardado | recarga << 8));
++            else guardado = recarga;
++        }
++        falta -= f * TX_AMOSTRA;
++        anterior -= TX_AMOSTRA;                          /* os tiques contam do comeco da amostra */
++    }
++}
+diff --git a/codigo/canal.h b/codigo/canal.h
+new file mode 100644
+index 0000000..8be2b56
+--- /dev/null
++++ b/codigo/canal.h
+@@ -0,0 +1,18 @@
++/* Canais do radio. Um canal e so quantas trocas de fase cabem em uma amostra do chirp. */
++#ifndef CANAL_H
++#define CANAL_H
++#include <stdint.h>
++#include "pacote.h"
++
++#define N_CANAIS     6
++#define CANAL_PADRAO 2                                   /* 80 kHz, o de sempre */
++#define MAX_TROCAS   90
++#define MAX_TABELA   (MAX_TROCAS * NPOS)                 /* bytes: 23.040 no SF8 */
++
++/* canal 1 a 6: 60, 80, 100, 141, 161 e 181 kHz acima de 27 MHz (trocas * 2,009 kHz) */
++int canal_trocas(int canal);
++
++/* Calcula as recargas do TIM2 para um chirp inteiro que sobe, da posicao 0, e entrega de 2 em 2
++ * bytes, na ordem. Sao canal_trocas(canal) * NPOS bytes. */
++void canal_gera(int canal, void (*recebe)(uint16_t dois_bytes));
++#endif
+diff --git a/codigo/exemplo_pc.c b/codigo/exemplo_pc.c
+index 31693eb..c7f8d99 100644
+--- a/codigo/exemplo_pc.c
++++ b/codigo/exemplo_pc.c
+@@ -1,5 +1,5 @@
+ /* Le amostras de 12 bits de um arquivo e entrega ao receptor, como o DMA do STM32 faria.
+- *   gcc -std=c99 -O2 -o receptor exemplo_pc.c radio.c pacote.c reed_solomon.c
++ *   gcc -std=c99 -O2 -o receptor exemplo_pc.c radio.c pacote.c reed_solomon.c canal.c
+  *   ./receptor amostras_80m.bin */
+ #include <stdio.h>
+ #include "radio.h"
+diff --git a/codigo/radio.c b/codigo/radio.c
+index bb48a73..93adcae 100644
+--- a/codigo/radio.c
++++ b/codigo/radio.c
+@@ -6,6 +6,7 @@
+  * As palavras passo, amostra, janela, posicao e destaque estao explicadas em radio.h. */
+ #include "radio.h"
+ #include "tabelas.h"
++#include "canal.h"
+ 
+ enum { BUSCA, CONFIRMA, DADOS };
+ 
+@@ -63,20 +64,59 @@ static inline void gira_para_tras(int32_t *i, int32_t *q, int32_t cos_q15, int32
+ static const int32_t cosseno_q14[MEIA_VOLTA] = { 16384, 11585, 0, -11585 };
+ static const int32_t seno_q14[MEIA_VOLTA]    = { 0, 11585, 16384, 11585 };
+ 
+-/* 8 leituras do ADC -> 1 par I/Q, com ganho 2 para aproveitar melhor os 16 bits */
+-static inline void leituras_para_iq(const volatile uint16_t leituras[LEITURAS_POR_PASSO], int16_t *i, int16_t *q)
++/* Filtro de entrada: 32 pesos simetricos, em Q12. Passa ate 28 kHz de cada lado e corta 36 dB a
++ * partir de 52 kHz, para um canal nao cair em cima do outro. Os pesos de cada uma das 8 fases
++ * somam 4096: por isso o nivel DC do PA0 continua se cancelando exato. */
++#define PESOS 32
++static const int16_t pesos_q12[PESOS] = {
++       -368,  -307,  -391,  -411,  -390,  -279,  -103,   220,
++        651,  1103,  1645,  2197,  2700,  3121,  3403,  3593,
++       3593,  3403,  3121,  2700,  2197,  1645,  1103,   651,
++        220,  -103,  -279,  -390,  -411,  -391,  -307,  -368
++};
++
++/* junta as leituras que estao na mesma fase: 4 de cada, 8 fases; saida em Q12 */
++static inline void soma_por_fase(const volatile uint16_t *leituras, int32_t fase[LEITURAS_POR_PASSO])
+ {
+-    int32_t soma_i = 0, soma_q = 0;
++    DESENROLA(LEITURAS_POR_PASSO)
++    for (int k = 0; k < LEITURAS_POR_PASSO; k++)
++        fase[k] = pesos_q12[k]      * leituras[k]      + pesos_q12[k + 8]  * leituras[k + 8]
++                + pesos_q12[k + 16] * leituras[k + 16] + pesos_q12[k + 24] * leituras[k + 24];
++}
++
++/* 32 leituras do ADC -> 1 par I/Q, com ganho 2 para aproveitar melhor os 16 bits */
++static inline void leituras_para_iq(const volatile uint16_t *leituras, int faixa_160, int16_t *i, int16_t *q)
++{
++    int32_t fase[LEITURAS_POR_PASSO], soma_i = 0, soma_q = 0;
++    soma_por_fase(leituras, fase);
++    if (faixa_160) {                                     /* 160 kHz: 90 graus por leitura */
++        soma_i = fase[0] - fase[2] + fase[4] - fase[6];
++        soma_q = fase[3] - fase[1] + fase[7] - fase[5];
++        *i = (int16_t)((soma_i + (1 << 10)) >> 11);
++        *q = (int16_t)((soma_q + (1 << 10)) >> 11);
++        return;
++    }
+     DESENROLA(MEIA_VOLTA)
+     for (int k = 0; k < MEIA_VOLTA; k++) {
+         /* meia volta depois, o cosseno e o seno trocam de sinal: por isso a subtracao */
+-        int32_t diferenca = (int32_t)leituras[k] - leituras[k + MEIA_VOLTA];
++        int32_t diferenca = (fase[k] - fase[k + MEIA_VOLTA]) >> 9;       /* Q12 -> Q3, para caber */
+         soma_i += diferenca * cosseno_q14[k];
+         soma_q -= diferenca * seno_q14[k];
+     }
+-    /* volta da escala Q14, ja com o ganho 2: desloca 13 em vez de 14; o 1 << 12 arredonda */
+-    *i = (int16_t)((soma_i + (1 << 12)) >> 13);
+-    *q = (int16_t)((soma_q + (1 << 12)) >> 13);
++    *i = (int16_t)((soma_i + (1 << 15)) >> 16);          /* Q3 + Q14, menos 1 do ganho 2 */
++    *q = (int16_t)((soma_q + (1 << 15)) >> 16);
++}
++
++/* leva o canal vizinho, 20 kHz ao lado, para o centro: 1/4 de volta por passo, so troca e sinal */
++static inline void gira_quartos(uint32_t quartos, int16_t *i, int16_t *q)
++{
++    int16_t i_antes = *i, q_antes = *q;
++    switch (quartos & 3) {
++    case 1: *i = q_antes;           *q = (int16_t)-i_antes; break;
++    case 2: *i = (int16_t)-i_antes; *q = (int16_t)-q_antes; break;
++    case 3: *i = (int16_t)-q_antes; *q = i_antes;           break;
++    default: break;
++    }
+ }
+ 
+ /* Grava um par na memoria circular. Os primeiros PONTOS_DO_FIR sao repetidos depois do fim:
+@@ -92,15 +132,25 @@ static inline void guarda_iq(radio_t *radio, uint32_t passo, int16_t i, int16_t
+     }
+ }
+ 
++static inline void um_passo(radio_t *radio, uint32_t passo, const volatile uint16_t *leituras)
++{
++    int16_t i, q;
++    leituras_para_iq(leituras, radio->faixa_160, &i, &q);
++    gira_quartos(passo * radio->giro_do_canal, &i, &q);
++    guarda_iq(radio, passo, i, q);
++}
++
+ void radio_adc(radio_t *radio, const volatile uint16_t *leituras, int n_leituras)
+ {
+     uint32_t passo = radio->passos_gravados;
+-    for (int lidas = 0; lidas + LEITURAS_POR_PASSO <= n_leituras; lidas += LEITURAS_POR_PASSO) {
+-        int16_t i, q;
+-        leituras_para_iq(&leituras[lidas], &i, &q);
+-        guarda_iq(radio, passo, i, q);
+-        passo++;
+-    }
++    uint16_t *emenda = radio->emenda;                    /* ja tem as ultimas 24 do bloco anterior */
++    for (int k = 0; k < LEITURAS_ANTES; k++) emenda[LEITURAS_ANTES + k] = leituras[k];
++
++    /* os 3 primeiros passos ainda usam leituras do bloco anterior */
++    for (int k = 0; k < LEITURAS_ANTES; k += LEITURAS_POR_PASSO) um_passo(radio, passo++, emenda + k);
++    for (int k = 0; k + PESOS <= n_leituras; k += LEITURAS_POR_PASSO) um_passo(radio, passo++, leituras + k);
++
++    for (int k = 0; k < LEITURAS_ANTES; k++) emenda[k] = leituras[n_leituras - LEITURAS_ANTES + k];
+     radio->passos_gravados = passo;                      /* so agora o laco principal ve os novos */
+ }
+ 
+@@ -422,6 +472,13 @@ void radio_inicia(radio_t *radio)
+     radio->proxima_janela = MEIO_FIR;                    /* o FIR le 22 passos antes da janela */
+ }
+ 
++void radio_canal(radio_t *radio, int canal)
++{
++    int trocas = canal_trocas(canal), centro = trocas < 60 ? 40 : 80;
++    radio->faixa_160 = centro == 80;
++    radio->giro_do_canal = trocas > centro ? 1 : trocas < centro ? 3 : 0;
++}
++
+ void radio_recomeca(radio_t *radio) { volta_a_buscar(radio, radio->passos_gravados + 80 + MEIO_FIR); }
+ 
+ int radio_ocupado(const radio_t *radio) { return radio->estado != BUSCA; }
+diff --git a/codigo/radio.h b/codigo/radio.h
+index 20d9fe5..bc3c8da 100644
+--- a/codigo/radio.h
++++ b/codigo/radio.h
+@@ -32,6 +32,7 @@
+ #define PASSOS_POR_CHIRP   (NPOS * PASSOS_POR_AMOSTRA)   /* 1280 no SF8, 640 no SF7   */
+ #define PASSOS_NO_ANEL     2048    /* memoria circular: 1,6 chirp no SF8              */
+ #define PONTOS_DO_FIR      45
++#define LEITURAS_ANTES     24      /* o filtro de entrada usa 32: as 8 do passo e 24 antes */
+ 
+ /* um pacote recebido */
+ typedef struct {
+@@ -51,6 +52,9 @@ typedef struct {
+     int16_t  anel_i[PASSOS_NO_ANEL + PONTOS_DO_FIR];
+     int16_t  anel_q[PASSOS_NO_ANEL + PONTOS_DO_FIR];
+     volatile uint32_t passos_gravados;   /* desde o comeco: e o "agora" do receptor   */
++    uint16_t emenda[2 * LEITURAS_ANTES]; /* fim do bloco anterior + comeco deste       */
++    uint8_t  faixa_160;            /* canal: 0 = em volta de 80 kHz, 1 = de 160 kHz   */
++    uint8_t  giro_do_canal;        /* quartos de volta por passo: 0, 1 ou 3           */
+ 
+     /* ---- onde olhar, em passos ---- */
+     uint32_t proxima_janela;       /* em BUSCA: onde comeca a proxima janela          */
+@@ -91,7 +95,9 @@ typedef enum {
+ } radio_resposta_t;
+ 
+ void radio_inicia(radio_t *radio);
+-/* guarda o sinal; chamada pela interrupcao do DMA; n_leituras multiplo de 8 */
++/* escolhe o canal (canal.h); sem chamar, fica no de 80 kHz */
++void radio_canal(radio_t *radio, int canal);
++/* guarda o sinal; chamada pela interrupcao do DMA; n_leituras multiplo de 8, 24 ou mais */
+ void radio_adc(radio_t *radio, const volatile uint16_t *leituras, int n_leituras);
+ /* procura pacotes no sinal guardado; chamada no laco principal; no maximo uma janela por vez */
+ radio_resposta_t radio_processa(radio_t *radio, pacote_t *pacote);
+diff --git a/codigo/tx.c b/codigo/tx.c
+index fd46277..abee808 100644
+--- a/codigo/tx.c
++++ b/codigo/tx.c
+@@ -1,65 +1,59 @@
+ #include "tx.h"
+ #include "pacote.h"
+ 
+-/* Uma troca de fase (1/8 de volta) vale NPOS/4 * TX_AMOSTRA unidades. Assim a frequencia de
+- * cada amostra do chirp e um numero inteiro por tique, e a fase do chirp inteiro sai exata:
+- * centro = 40 trocas por amostra; de ponta a ponta, NPOS degraus de 2. */
+-#define FASE_DA_TROCA (NPOS / 4 * TX_AMOSTRA)
+-#define FREQ_CENTRO   (NPOS / 4 * 40)                    /* fase por tique no centro do canal */
+-
+-/* a frequencia na amostra atual */
+-static int32_t calcula_fase_por_tique(const tx_t *tx)
+-{
+-    if (tx->chirp >= tx->n_chirps) return FREQ_CENTRO;
+-    if (tx->sentidos[tx->chirp] > 0)
+-        return FREQ_CENTRO + 2 * ((tx->amostra + tx->posicoes[tx->chirp]) & (NPOS - 1)) - (NPOS - 1);
+-    return FREQ_CENTRO - 2 * tx->amostra + (NPOS - 1);
+-}
+-
+-/* o intervalo de fala que chega mais perto da proxima troca de fase */
+-static int32_t escolhe_intervalo(const tx_t *tx)
++/* de 16 em 16 bytes, que no Cortex-M3 viram 4 leituras e 4 escritas de 32 bits */
++static void copia(uint8_t *para, const uint8_t *de, int n)
+ {
+-    int32_t intervalo = TX_MENOR;
+-    while (intervalo < TX_MAIOR && tx->fase_por_tique * (intervalo + TX_CICLO / 2) < tx->fase_ate_troca)
+-        intervalo += TX_CICLO;
+-    return intervalo;
++    for (; n >= 16; n -= 16, para += 16, de += 16) {
++        uint32_t bloco[4];
++        __builtin_memcpy(bloco, de, 16);
++        __builtin_memcpy(para, bloco, 16);
++    }
++    while (n-- > 0) *para++ = *de++;
+ }
+ 
+-static void proxima_amostra(tx_t *tx)
++static void comeca_chirp(tx_t *tx)
+ {
+-    int32_t anterior = tx->fase_por_tique;
+-    if (++tx->amostra == NPOS) {
+-        tx->amostra = 0;
+-        tx->chirp++;
+-    }
+-    tx->fase_por_tique = calcula_fase_por_tique(tx);
+-    /* o ultimo intervalo passou um pouco do fim da amostra (tiques_na_amostra <= 0):
+-     * refaz a conta desses tiques com a frequencia nova */
+-    tx->fase_ate_troca += (tx->fase_por_tique - anterior) * tx->tiques_na_amostra;
+-    tx->tiques_na_amostra += TX_AMOSTRA;
++    int32_t posicao = tx->posicoes[tx->chirp];
++    tx->faltam = tx->trocas * NPOS;
++    /* Sobe: comeca a ler onde a tabela chega nesta posicao. Sao (trocas - 4) * p + 4 * p*p / NPOS
++     * trocas antes dela. Desce: a mesma tabela, do fim para o comeco. */
++    tx->lugar = tx->sentidos[tx->chirp] > 0
++              ? (tx->trocas - 4) * posicao + (4 * posicao * posicao + NPOS / 2) / NPOS
++              : tx->faltam - 1;
+ }
+ 
+-void tx_inicia(tx_t *tx, const uint8_t *posicoes, const int8_t *sentidos, int n_chirps)
++void tx_inicia(tx_t *tx, const uint8_t *tabela, int trocas,
++               const uint8_t *posicoes, const int8_t *sentidos, int n_chirps)
+ {
++    tx->tabela = tabela;
++    tx->trocas = trocas;
+     tx->posicoes = posicoes;
+     tx->sentidos = sentidos;
+-    tx->n_chirps = (uint16_t)n_chirps;
+-    tx->chirp = tx->amostra = 0;
+-    tx->tiques_na_amostra = TX_AMOSTRA;
+-    tx->fase_ate_troca = FASE_DA_TROCA;
+-    tx->fase_por_tique = calcula_fase_por_tique(tx);
++    tx->n_chirps = n_chirps;
++    tx->chirp = 0;
++    if (n_chirps > 0) comeca_chirp(tx);
+ }
+ 
+-int tx_gera(tx_t *tx, uint16_t *recargas, int quantas)
++int tx_gera(tx_t *tx, uint8_t *recargas, int quantas)
+ {
++    const int na_tabela = tx->trocas * NPOS;
+     int de_fala = 0;
+     while (de_fala < quantas && tx->chirp < tx->n_chirps) {
+-        int32_t intervalo = escolhe_intervalo(tx);
+-        recargas[de_fala++] = (uint16_t)(intervalo - 1);
+-        /* o erro do arredondamento passa para o intervalo seguinte, sem sorteio */
+-        tx->fase_ate_troca += FASE_DA_TROCA - tx->fase_por_tique * intervalo;
+-        tx->tiques_na_amostra -= intervalo;
+-        if (tx->tiques_na_amostra <= 0) proxima_amostra(tx);
++        int n = quantas - de_fala;
++        if (n > tx->faltam) n = tx->faltam;
++        if (tx->sentidos[tx->chirp] > 0) {
++            if (n > na_tabela - tx->lugar) n = na_tabela - tx->lugar;
++            copia(recargas + de_fala, tx->tabela + tx->lugar, n);
++            tx->lugar += n;
++            if (tx->lugar == na_tabela) tx->lugar = 0;   /* topo da faixa: volta para baixo */
++        } else {
++            for (int i = 0; i < n; i++) recargas[de_fala + i] = tx->tabela[tx->lugar - i];
++            tx->lugar -= n;
++        }
++        de_fala += n;
++        tx->faltam -= n;
++        if (tx->faltam == 0 && ++tx->chirp < tx->n_chirps) comeca_chirp(tx);
+     }
+     for (int i = de_fala; i < quantas; i++) recargas[i] = TX_REPOUSO - 1;
+     return de_fala;
+diff --git a/codigo/tx.h b/codigo/tx.h
+index 1d44677..92e1e02 100644
+--- a/codigo/tx.h
++++ b/codigo/tx.h
+@@ -1,4 +1,4 @@
+-/* Transmissao: transforma os chirps de pacote_monta() em intervalos entre trocas de fase.
++/* Transmissao por tabela: cada chirp e um pedaco da mesma lista de recargas do TIM2.
+  * C99 puro, so inteiros. O mesmo arquivo roda no PC e no STM32.
+  *
+  *   tique = 1 ciclo do relogio de 72 MHz.
+@@ -6,32 +6,28 @@
+  *   Reiniciar o TIM3 depois de so 5 tiques adianta a fase em 45 graus na 3a harmonica.
+  *   Por isso todo intervalo entre reinicios vale 8*N + 5 tiques. Um intervalo multiplo de 8
+  *   nao muda nada: e o repouso, com os 9 MHz parados (o oscilador do receptor).
+- *
+- *   frequencia acima de 27 MHz = 72 MHz / intervalo / 8. No centro do canal, 112 tiques.
+  */
+ #ifndef TX_H
+ #define TX_H
+ #include <stdint.h>
+ 
+ #define TX_REPOUSO 112             /* tiques; multiplo de 8                        */
+-#define TX_MENOR   101             /* intervalos de fala: 101, 109, 117, 125, 133  */
+-#define TX_MAIOR   133
+-#define TX_CICLO   8               /* de um para o seguinte: um ciclo do TIM3      */
+ #define TX_AMOSTRA 4480            /* tiques por amostra do chirp, que tem NPOS    */
+ 
+-/* em que ponto da fala o transmissor esta; a unidade de fase esta explicada em tx.c */
++/* em que ponto da fala o transmissor esta */
+ typedef struct {
++    const uint8_t *tabela;         /* de canal_gera: um chirp que sobe, da posicao 0 */
+     const uint8_t *posicoes;       /* de pacote_monta; precisam existir ate o fim  */
+     const int8_t  *sentidos;
+-    int32_t fase_por_tique;        /* quanto a fase avanca: e a frequencia de agora */
+-    int32_t fase_ate_troca;        /* quanto falta para a proxima troca de fase    */
+-    int32_t tiques_na_amostra;     /* quantos faltam nesta amostra do chirp        */
+-    uint16_t n_chirps;
+-    uint16_t chirp, amostra;       /* qual chirp, e qual amostra dele              */
++    int32_t trocas;                /* de canal_trocas: trocas de fase por amostra  */
++    int32_t lugar;                 /* onde ler a tabela                            */
++    int32_t faltam;                /* trocas que faltam neste chirp                */
++    int32_t chirp, n_chirps;
+ } tx_t;
+ 
+-void tx_inicia(tx_t *tx, const uint8_t *posicoes, const int8_t *sentidos, int n_chirps);
++void tx_inicia(tx_t *tx, const uint8_t *tabela, int trocas,
++               const uint8_t *posicoes, const int8_t *sentidos, int n_chirps);
+ /* escreve tantas recargas do TIM2 (recarga = intervalo - 1); devolve quantas sao de fala.
+  * Depois do fim completa com o repouso. */
+-int  tx_gera(tx_t *tx, uint16_t *recargas, int quantas);
++int  tx_gera(tx_t *tx, uint8_t *recargas, int quantas);
+ #endif
+diff --git a/firmware/.project b/firmware/.project
+index 24452f4..dfad001 100644
+--- a/firmware/.project
++++ b/firmware/.project
+@@ -27,6 +27,11 @@
+ 		<nature>org.eclipse.cdt.managedbuilder.core.ScannerConfigNature</nature>
+ 	</natures>
+ 	<linkedResources>
++		<link>
++			<name>Radio/canal.c</name>
++			<type>1</type>
++			<locationURI>PARENT-1-PROJECT_LOC/codigo/canal.c</locationURI>
++		</link>
+ 		<link>
+ 			<name>Radio/pacote.c</name>
+ 			<type>1</type>
+diff --git a/firmware/STM32F103C8.ld b/firmware/STM32F103C8.ld
+index a945cfd..8f97402 100644
+--- a/firmware/STM32F103C8.ld
++++ b/firmware/STM32F103C8.ld
+@@ -3,12 +3,14 @@ ENTRY(Reset_Handler)
+ 
+ MEMORY
+ {
+-  FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 64K
++  FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 40K
++  CANAL (r)   : ORIGIN = 0x0800A000, LENGTH = 24K   /* ficha e tabela do canal, gravadas pelo programa */
+   RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 20K
+ }
+ 
+ _estack = ORIGIN(RAM) + LENGTH(RAM);
+ _pilha_minima = 2K;
++_canal_flash = ORIGIN(CANAL);
+ 
+ SECTIONS
+ {
+diff --git a/firmware/Src/fala.c b/firmware/Src/fala.c
+index 6915d26..fcbc9fd 100644
+--- a/firmware/Src/fala.c
++++ b/firmware/Src/fala.c
+@@ -5,12 +5,14 @@
+ #include "placa.h"
+ #include "pacote.h"
+ #include "tx.h"
++#include "canal.h"
++#include "tabela.h"
+ 
+-#define METADE 128                 /* intervalos, cerca de 0,2 ms */
++#define METADE 256                 /* intervalos: 0,4 ms no canal de 80 kHz, 0,18 no de 181 */
+ 
+ volatile uint32_t fala_max_ciclos, fala_atrasos;
+ 
+-static uint16_t tx_mem[2 * METADE];
++static uint8_t  tx_mem[2 * METADE];
+ static int      tx_de_fala[2];     /* quantos intervalos de fala ha em cada metade */
+ static tx_t     tx;
+ static uint8_t  tx_posicoes[MAX_CHIRPS];
+@@ -48,13 +50,16 @@ void fala_inicia(void)
+ void fala(const uint8_t *dados, int n_dados)
+ {
+     if (tx_ligado || n_dados > MAX_DADOS) return;
+-    tx_inicia(&tx, tx_posicoes, tx_sentidos, pacote_monta(dados, n_dados, tx_posicoes, tx_sentidos));
++    int canal = tabela_canal();
++    if (!canal) return;                                  /* sem tabela boa nao ha o que falar */
++    tx_inicia(&tx, tabela(), canal_trocas(canal), tx_posicoes, tx_sentidos,
++              pacote_monta(dados, n_dados, tx_posicoes, tx_sentidos));
+     enche(0);
+     enche(1);
+     tx_ligado = 1;
+     DMA1->IFCR = DMA_IFCR_CGIF2;
+     DMA1_Channel2->CNDTR = 2 * METADE;
+-    DMA1_Channel2->CCR = DMA_CCR_PL | DMA_CCR_MSIZE_0 | DMA_CCR_PSIZE_0 | DMA_CCR_MINC | DMA_CCR_CIRC
++    DMA1_Channel2->CCR = DMA_CCR_PL | DMA_CCR_PSIZE_0 | DMA_CCR_MINC | DMA_CCR_CIRC
+                        | DMA_CCR_DIR | DMA_CCR_HTIE | DMA_CCR_TCIE | DMA_CCR_EN;
+     TIM2->DIER = TIM_DIER_UDE;
+ }
+diff --git a/firmware/Src/main.c b/firmware/Src/main.c
+index ccd9e44..a6bfca5 100644
+--- a/firmware/Src/main.c
++++ b/firmware/Src/main.c
+@@ -6,6 +6,8 @@
+ #include "fala.h"
+ #include "placa.h"
+ #include "serial.h"
++#include "canal.h"
++#include "tabela.h"
+ 
+ /* pacote de teste, em simbolos: tipo | id (2) | contador (2) | sinal que ouvi (2) */
+ #define TIPO_TESTE  1
+@@ -25,6 +27,7 @@ static uint32_t sorteado;          /* de onde sai o proximo numero sorteado
+ static uint32_t proxima_fala;      /* quando falar, em ms                         */
+ static uint32_t apaga_led;         /* quando apagar o LED, em ms                  */
+ static int automatico = 1;         /* fala sozinho de tempos em tempos            */
++static int quer_canal;             /* canal pedido pela serial, ou 0              */
+ static int quer_falar, quer_grande;/* ha um pacote (ou um pacote grande) a mandar */
+ static int estava_falando;
+ static uint32_t receptor_max_ciclos; /* maior duracao de radio_processa           */
+@@ -133,7 +136,7 @@ static void ajuda(void)
+     serial_item("\r\nRadio chirp 27 MHz, id ", id, 0);
+     serial_txt("\r\na: liga/desliga a fala automatica\r\ne: fala um pacote\r\n"
+                "g: fala um pacote do maior tamanho\r\n"
+-               "m: mede a tensao no PA0\r\ns: estado\r\n");
++               "m: mede a tensao no PA0\r\ns: estado\r\n1 a 6: troca de canal\r\n");
+ }
+ 
+ static int32_t em_mv(uint32_t leitura) { return (int32_t)(leitura * 3300 / 4095); }
+@@ -171,6 +174,20 @@ static void estado(void)
+     serial_txt("\r\n");
+ }
+ 
++/* grava a tabela se ela nao for a deste canal, e leva o receptor junto */
++static void usa_canal(int canal)
++{
++    if (tabela_canal() != canal && !tabela_grava(canal)) {
++        serial_txt("erro ao gravar a tabela do canal\r\n");
++        return;
++    }
++    radio_canal(&radio, canal);
++    radio_recomeca(&radio);                              /* o processador ficou parado: o sinal guardado tem buracos */
++    serial_item("canal ", canal, 0);
++    serial_item(": ", canal_trocas(canal) * 2009, 3);
++    serial_txt(" kHz acima de 27 MHz\r\n");
++}
++
+ static void comando(int letra)                           /* -1 = nenhum */
+ {
+     switch (letra) {
+@@ -184,7 +201,9 @@ static void comando(int letra)                           /* -1 = nenhum */
+     case 's': estado(); break;
+     case 'h':
+     case '?': ajuda(); break;
+-    default:  break;
++    default:
++        if (letra >= '1' && letra < '1' + N_CANAIS) quer_canal = letra - '0';
++        break;
+     }
+ }
+ 
+@@ -216,6 +235,10 @@ static void ouve(void)
+ 
+ static void fala_se_for_hora(void)
+ {
++    if (quer_canal && !falando() && !estava_falando) {
++        usa_canal(quer_canal);
++        quer_canal = 0;
++    }
+     if (passou(proxima_fala)) {
+         proxima_fala = agora_ms + SOZINHO_MS + sorteia(500);
+         if (automatico) quer_falar = 1;
+@@ -238,6 +261,7 @@ int main(void)
+         for (;;) led((agora_ms / 60) & 1);
+     sorteado = placa_serie() | 1;
+     id = placa_serie() & MAX_14BITS;
++    usa_canal(tabela_canal() ? tabela_canal() : CANAL_PADRAO);
+     ajuda();
+     proxima_fala = agora_ms + 500 + sorteia(1000);
+ 
+diff --git a/firmware/Src/tabela.c b/firmware/Src/tabela.c
+new file mode 100644
+index 0000000..6bdea0b
+--- /dev/null
++++ b/firmware/Src/tabela.c
+@@ -0,0 +1,99 @@
++/* Pagina 0: a ficha (canal, SF e soma de conferencia). Paginas 1 a 23: a tabela.
++ * A ficha e a primeira a ser apagada e a ultima a ser gravada: se faltar energia no meio,
++ * tabela_canal() devolve 0 e a tabela e refeita ao ligar. */
++#include "tabela.h"
++#include "canal.h"
++#include "placa.h"
++
++#define PAGINA 1024u
++#define MARCA  0x43480001u           /* mude se o formato da tabela mudar            */
++
++typedef struct { uint32_t marca, canal, sf, soma; } ficha_t;
++
++extern const uint8_t _canal_flash[];                     /* do arquivo .ld */
++#define FICHA ((const ficha_t *)_canal_flash)
++
++const uint8_t *tabela(void) { return _canal_flash + PAGINA; }
++
++static uint32_t soma_da_tabela(int canal)                /* FNV-1a, 4 bytes de cada vez */
++{
++    const uint32_t *p = (const uint32_t *)tabela();
++    uint32_t soma = 2166136261u;
++    for (int n = canal_trocas(canal) * NPOS / 4; n > 0; n--) soma = (soma ^ *p++) * 16777619u;
++    return soma;
++}
++
++int tabela_canal(void)
++{
++    if (FICHA->marca != MARCA || FICHA->sf != SF || FICHA->canal < 1 || FICHA->canal > N_CANAIS) return 0;
++    return FICHA->soma == soma_da_tabela((int)FICHA->canal) ? (int)FICHA->canal : 0;
++}
++
++/* ---------- gravacao ---------- */
++
++static uint32_t proximo;             /* endereco do proximo par de bytes */
++
++static void espera(void) { while (FLASH->SR & FLASH_SR_BSY) ; }
++
++static void apaga_pagina(uint32_t endereco)
++{
++    FLASH->CR |= FLASH_CR_PER;
++    FLASH->AR = endereco;
++    FLASH->CR |= FLASH_CR_STRT;
++    __NOP();                                             /* o BSY demora um ciclo para subir */
++    espera();
++    FLASH->CR &= ~FLASH_CR_PER;
++}
++
++static void grava_par(uint16_t dois_bytes)               /* com o bit PG ligado */
++{
++    *(volatile uint16_t *)proximo = dois_bytes;
++    espera();
++    proximo += 2;
++}
++
++static uint32_t diferentes;
++static void confere_par(uint16_t dois_bytes)
++{
++    if (*(const volatile uint16_t *)proximo != dois_bytes) diferentes++;
++    proximo += 2;
++}
++
++static void grava_palavra(uint32_t valor)
++{
++    grava_par((uint16_t)valor);
++    grava_par((uint16_t)(valor >> 16));
++}
++
++int tabela_grava(int canal)
++{
++    const uint32_t comeco = (uint32_t)_canal_flash;
++    const uint32_t fim = comeco + PAGINA + (uint32_t)(canal_trocas(canal) * NPOS);
++
++    RCC->CR |= RCC_CR_HSION;                             /* a flash grava com o relogio interno */
++    while (!(RCC->CR & RCC_CR_HSIRDY)) ;
++    if (FLASH->CR & FLASH_CR_LOCK) {
++        FLASH->KEYR = 0x45670123u;
++        FLASH->KEYR = 0xCDEF89ABu;
++    }
++    espera();
++    for (uint32_t pagina = comeco; pagina < fim; pagina += PAGINA) apaga_pagina(pagina);
++
++    FLASH->CR |= FLASH_CR_PG;
++    proximo = comeco + PAGINA;
++    canal_gera(canal, grava_par);
++    uint32_t soma = soma_da_tabela(canal);
++    proximo = comeco;
++    grava_palavra(MARCA);
++    grava_palavra((uint32_t)canal);
++    grava_palavra(SF);
++    grava_palavra(soma);
++    FLASH->CR &= ~FLASH_CR_PG;
++    FLASH->CR |= FLASH_CR_LOCK;
++
++    /* calcula tudo de novo e compara com o que ficou gravado */
++    proximo = comeco + PAGINA;
++    diferentes = 0;
++    canal_gera(canal, confere_par);
++    return diferentes == 0 && tabela_canal() == canal;
++}
+diff --git a/firmware/Src/tabela.h b/firmware/Src/tabela.h
+new file mode 100644
+index 0000000..bceef27
+--- /dev/null
++++ b/firmware/Src/tabela.h
+@@ -0,0 +1,9 @@
++/* A tabela do canal em uso, guardada nos ultimos 24 KB da flash. */
++#ifndef TABELA_H
++#define TABELA_H
++#include <stdint.h>
++
++int tabela_canal(void);              /* canal gravado, ou 0 se nao ha tabela boa     */
++int tabela_grava(int canal);         /* troca a tabela; 1 = deu certo. Para tudo por 0,3 a 1,8 s */
++const uint8_t *tabela(void);
++#endif
+diff --git a/firmware/teste_emulador.py b/firmware/teste_emulador.py
+index 5d9c658..8f1971f 100644
+--- a/firmware/teste_emulador.py
++++ b/firmware/teste_emulador.py
+@@ -44,7 +44,7 @@ AMOSTRAS = 640  # meia memoria do ADC
+ BLOCO = AMOSTRAS * TIQUES_AMOSTRA  # em tiques, cerca de 1 ms
+ TIQUES_MS = 72000
+ CICLOS_POR_INSTRUCAO = 1.5
+-METADE_TX = 256  # bytes: 128 intervalos
++METADE_TX = 256  # bytes: 256 intervalos
+ 
+ # ---------- memoria e registradores usados ----------
+ FLASH, RAM, SISTEMA, PERIFERICOS, NUCLEO = 0x08000000, 0x20000000, 0x1FFFF000, 0x40000000, 0xE0000000
+@@ -81,7 +81,7 @@ DMA_CCR1, DMA_CPAR1, DMA_CMAR1, DMA_CPAR2, DMA_CMAR2 = (
+     0x40020024,
+     0x40020028,
+ )
+-RCC_CR, RCC_CFGR, FLASH_ACR = 0x40021000, 0x40021004, 0x40022000
++RCC_CR, RCC_CFGR, FLASH_ACR, FLASH_CR = 0x40021000, 0x40021004, 0x40022000, 0x40022010
+ 
+ SERIAL_LIVRE, SERIAL_CHEGOU = 0xC0, 0xE0  # USART_SR: pode mandar; e tambem ha letra para ler
+ AVISO_ADC = 0x4, 0x2  # DMA_ISR do canal 1: primeira e segunda metade prontas
+@@ -124,6 +124,11 @@ class Modulo:
+         self.cpu.hook_add(UC_HOOK_MEM_READ, self.vai_ler, begin=PERIFERICOS, end=USART_SR)
+         self.cpu.hook_add(UC_HOOK_MEM_READ, self.vai_ler, begin=DMA_ISR, end=0x4002FFFF)
+ 
++        # a flash que o programa grava: nasce trancada; apagar = tudo 1, gravar so leva 1 a 0
++        self.grava(FLASH_CR, 0x80)
++        self.chaves, self.apagadas, self.gravacoes = [], 0, 0
++        self.cpu.hook_add(UC_HOOK_MEM_WRITE, self.gravou_flash, begin=FLASH, end=FLASH + 0xFFFF)
++
+         pilha, partida = struct.unpack("<II", programa[:8])
+         self.cpu.reg_write(UC_ARM_REG_SP, pilha)
+         self.pc = partida | 1
+@@ -139,7 +144,7 @@ class Modulo:
+     def vai_ler(self, cpu, acesso, endereco, tamanho, valor, _):
+         """O programa vai ler um registrador: poe nele o que o hardware poria."""
+         if endereco == RCC_CR:  # cristal e PLL ficam prontos na hora
+-            self.grava(RCC_CR, self.le(RCC_CR) | (self.le(RCC_CR) & 0x01010000) << 1)
++            self.grava(RCC_CR, self.le(RCC_CR) | (self.le(RCC_CR) & 0x01010001) << 1)
+         elif endereco == RCC_CFGR:  # o relogio pedido ja esta em uso
+             v = self.le(RCC_CFGR)
+             self.grava(RCC_CFGR, v & ~0xC | (v & 3) << 2)
+@@ -150,6 +155,12 @@ class Modulo:
+             if self.digitado:
+                 self.grava(USART_DR, ord(self.digitado.pop(0)))
+ 
++    def gravou_flash(self, cpu, acesso, endereco, tamanho, valor, _):
++        cr = self.le(FLASH_CR)
++        assert cr & 0x81 == 1 and tamanho == 2 and endereco >= FLASH + 0xA000, ("gravacao errada", hex(endereco), hex(cr))
++        assert bytes(cpu.mem_read(endereco, 2)) == b"\xff\xff", "gravou sem apagar"
++        self.gravacoes += 1
++
+     def escreveu(self, cpu, acesso, endereco, tamanho, valor, _):
+         """O programa escreveu em um registrador: faz o que o hardware faria."""
+         if endereco == USART_DR:
+@@ -165,6 +176,15 @@ class Modulo:
+             self.comeca_metade()
+         elif endereco == TIM2 + TIM_DIER and valor == 0:
+             self.falando = False
++        elif endereco == FLASH_CR - 12:
++            self.chaves.append(valor)
++            if self.chaves[-2:] == [0x45670123, 0xCDEF89AB]:
++                self.grava(FLASH_CR, self.le(FLASH_CR) & ~0x80)
++        elif endereco == FLASH_CR and valor & 0xC2 == 0x42:  # STRT com PER, destrancada
++            pagina = self.le(FLASH_CR + 4) & ~1023
++            assert pagina >= FLASH + 0xA000, "apagou o programa"
++            self.cpu.mem_write(pagina, b"\xff" * 1024)
++            self.apagadas += 1
+         elif endereco == DMA_IFCR:  # escrever 1 apaga o aviso
+             self.grava(DMA_ISR, self.le(DMA_ISR) & ~valor)
+ 
+@@ -174,7 +194,7 @@ class Modulo:
+     def comeca_metade(self):
+         """O DMA comeca a ler esta metade: guarda o conteudo e quanto tempo ele dura."""
+         self.foto = self.le_metade()
+-        self.intervalos.append(np.frombuffer(self.foto, np.uint16).astype(int) + 1)
++        self.intervalos.append(np.frombuffer(self.foto, np.uint8).astype(int) + 1)
+         self.dura = int(self.intervalos[-1].sum())
+         self.gasto = 0
+ 
+@@ -337,12 +357,14 @@ def conversa(elf, distancia, segundos, comandos):
+         if k == 40:
+             confere_registradores(a)
+             a.digitado = list(comandos)
++            b.digitado = [c for c in comandos if c.isdigit()]
+     a.digitado, b.digitado = ["s"], ["s"]  # estado no fim
+     for _ in range(40):
+         for m in (a, b):
+             m.avanca()
+             m.recebe(le_adc(np.zeros(AMOSTRAS), sorteio))
+     for nome, m in (("A", a), ("B", b)):
++        print(f"flash de {nome}: {m.apagadas} paginas apagadas, {m.gravacoes} pares gravados")
+         print(f"--- {nome}: falou {m.falas} vezes\n" + m.texto.replace("\r", ""))
+ 
+ 
+diff --git a/simulacoes/radio_c.py b/simulacoes/radio_c.py
+index dc5389d..7ebfc3a 100644
+--- a/simulacoes/radio_c.py
++++ b/simulacoes/radio_c.py
+@@ -18,7 +18,7 @@ from sinal import NPOS, SF
+ 
+ AQUI = os.path.dirname(os.path.abspath(__file__))
+ CODIGO = os.path.join(AQUI, "..", "codigo")
+-FONTES = [os.path.join(CODIGO, nome) for nome in ("radio.c", "pacote.c", "reed_solomon.c", "tx.c")]
++FONTES = [os.path.join(CODIGO, nome) for nome in ("radio.c", "pacote.c", "reed_solomon.c", "tx.c", "canal.c")]
+ MAX_DADOS = NPOS - 1
+ MAX_QUADRO = 3 + MAX_DADOS + 2 + 8
+ MAX_CHIRPS = 3 + MAX_QUADRO
+@@ -63,6 +63,7 @@ class RadioC(C.Structure):  # radio_t
+         ("anel_i", C.c_int16 * (2048 + 45)),
+         ("anel_q", C.c_int16 * (2048 + 45)),
+         ("passos_gravados", C.c_uint32),
++        ("emenda", C.c_uint16 * 48), ("faixa_160", C.c_uint8), ("giro_do_canal", C.c_uint8),
+         ("proxima_janela", C.c_uint32),
+         ("volta_se_falso", C.c_uint32),
+         ("proximo_chirp_q8", C.c_uint64),
+@@ -88,24 +89,16 @@ class RadioC(C.Structure):  # radio_t
+ 
+ 
+ class TxC(C.Structure):  # tx_t
+-    _fields_ = [
+-        ("posicoes", C.c_void_p),
+-        ("sentidos", C.c_void_p),
+-        ("fase_por_tique", C.c_int32),
+-        ("fase_ate_troca", C.c_int32),
+-        ("tiques_na_amostra", C.c_int32),
+-        ("n_chirps", C.c_uint16),
+-        ("chirp", C.c_uint16),
+-        ("amostra", C.c_uint16),
+-    ]
++    _fields_ = [("tabela", C.c_void_p), ("posicoes", C.c_void_p), ("sentidos", C.c_void_p)] + [
++        (n, C.c_int32) for n in ("trocas", "lugar", "faltam", "chirp", "n_chirps")]
+ 
+ 
+ LIB = C.CDLL(compila())
++VETOR_U8 = np.ctypeslib.ndpointer(np.uint8)
+ VETOR_U16 = np.ctypeslib.ndpointer(np.uint16)
+ LIB.radio_adc.argtypes = [C.c_void_p, VETOR_U16, C.c_int]
+ LIB.radio_processa.argtypes = [C.c_void_p, C.POINTER(PacoteC)]
+-LIB.tx_gera.argtypes = [C.c_void_p, VETOR_U16, C.c_int]
+-assert C.sizeof(RadioC) == {7: 9616, 8: 10768}[SF], "radio_t mudou em radio.h: atualize RadioC"
++LIB.tx_gera.argtypes = [C.c_void_p, VETOR_U8, C.c_int]
+ 
+ # ---------- transmissao ----------
+ 
+@@ -117,14 +110,20 @@ def monta(dados):
+     return list(posicoes[:n]), list(sentidos[:n])
+ 
+ 
+-def intervalos(posicoes, sentidos, por_vez=128):
++def tabela(canal):
++    pares = []
++    LIB.canal_gera(canal, C.CFUNCTYPE(None, C.c_uint16)(pares.append))
++    return np.array(pares, "<u2").view(np.uint8)
++
++
++def intervalos(posicoes, sentidos, por_vez=256, canal=2):
+     """O que o DMA entrega ao TIM2, em tiques, gerado em pedacos como na interrupcao."""
+     n = len(posicoes)
+     c_posicoes, c_sentidos = (C.c_uint8 * n)(*posicoes), (C.c_int8 * n)(*sentidos)
+-    tx, partes = TxC(), []
+-    LIB.tx_inicia(C.byref(tx), c_posicoes, c_sentidos, n)
++    tx, partes, tab = TxC(), [], tabela(canal)
++    LIB.tx_inicia(C.byref(tx), tab.ctypes.data_as(C.c_void_p), LIB.canal_trocas(canal), c_posicoes, c_sentidos, n)
+     while True:
+-        recarga = np.empty(por_vez, np.uint16)
++        recarga = np.empty(por_vez, np.uint8)
+         fala = LIB.tx_gera(C.byref(tx), recarga, por_vez)
+         partes.append(recarga[:fala].astype(int) + 1)
+         if fala < por_vez:
+@@ -139,9 +138,10 @@ Pacote = namedtuple("Pacote", "dados desvio sinal destaque inicio consertados")
+ 
+ 
+ class Receptor:
+-    def __init__(self):
++    def __init__(self, canal=2):
+         self.estado = RadioC()
+         LIB.radio_inicia(C.byref(self.estado))
++        LIB.radio_canal(C.byref(self.estado), canal)
+ 
+     def ouve(self, leituras):
+         """Entrega as leituras em blocos, como o DMA; devolve os pacotes com CRC certo."""
