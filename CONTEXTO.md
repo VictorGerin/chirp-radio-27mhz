@@ -179,6 +179,7 @@ Simulado em Python (`historico/simulacoes/disc/tok.py`), **ainda não escrito em
 
 ## 9. Ideias paralelas
 
+- **Modo de fase ([ideias/modo_de_fase.md](ideias/modo_de_fase.md)):** 1 ou 2 bits a mais por chirp, na fase do pico da FFT. Só simulado, em SF7, e **fora do código**. Os números do documento são do SF7; no SF8 seriam 9 ou 10 bits por chirp (565 ou 628 bits/s em vez de 502), ainda sem simulação.
 - **FPV de 5,8 GHz como cano analógico de até 8 MHz:** viável no papel para sinais acima de cerca de 1 kHz. Módulos TX5813/TX5823 e RX5808; um sentido custaria uns R$ 240 a R$ 280 (preços vistos em dezembro de 2026). Nunca ligar sem antena. Serviria para vídeo e telemetria, mantendo o comando em 27 MHz. Com STM32F4 daria para usar centro em 500 kHz e uns 800 kHz de banda.
 - **SDR caseiro** com seletor de canais e varicap de TV: parado.
 - **Transmissor QPSK de 434 MHz:** foi o começo de tudo, parado. Planilha de peças: https://claude.ai/artifact/B2khMypcuNx7ydM1My7k6i
@@ -203,6 +204,7 @@ Simulado em Python (`historico/simulacoes/disc/tok.py`), **ainda não escrito em
 - `placa/`: `mapa.py` (a fonte), `desenha.py`, os desenhos dos dois lados, os scripts do KiCad e, em `kicad/`, o projeto que se abre no KiCad 6.
 - `simulacoes/`: simulações do circuito atual. Usam numpy, matplotlib, gcc e o ngspice que vem com o KiCad 6. Quatro arquivos são peças usadas pelos outros: `sinal.py` (constantes, chirp, ruído e distância), `radio_c.py` (chama o código C), `ngspice.py` e `parasitas.py` (fios e capacitâncias da placa).
 - `graficos/`: resultados do circuito atual.
+- `ideias/`: ideias estudadas que ainda não estão no código.
 - `historico/`: esquemas, gráficos e scripts das versões antigas (5 V, 84 kHz, outras faixas). Alguns scripts têm caminhos fixos (`/home/claude/t`). Não usar para montar.
 
 Para refazer as simulações, dentro de `simulacoes/` e com uma pasta temporária `T`:

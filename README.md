@@ -137,6 +137,7 @@ No SF7, com 7 palavras e correção, a perda é de 2% a 175 m e 27% a 200 m.
 | `placa/` | Mapa da placa (`mapa.py`), desenhos e arquivos do KiCad |
 | `simulacoes/` | Simulações em Python e ngspice |
 | `graficos/` | Resultados das simulações |
+| `ideias/` | Ideias estudadas que ainda não estão no código, como o [modo de fase](ideias/modo_de_fase.md) |
 | `historico/` | Versões antigas, de 5 V. Não usar para montar |
 
 Para entender o código, comece por `codigo/pacote.c`, siga para `firmware/Src/main.c` e depois `codigo/radio.c`. Todos os detalhes e decisões do projeto estão no [CONTEXTO.md](CONTEXTO.md).
