@@ -52,7 +52,7 @@ def corrente(amplitude, hfe):
         w_9m=2 * np.pi * 9e6,
         r9=R9,
     )
-    a = spice.simula(texto.split("\n"), ["v(e4)"])
+    a = spice.simula(texto.split("\n"), ["v(e4)"], 1.25e-3, 1.5e-3, 50e-9)
     return a[:, 1].mean() / R9 * 1e3
 
 

@@ -107,7 +107,7 @@ Teste no PC:
     gcc -std=c99 -O2 -o receptor exemplo_pc.c radio.c pacote.c reed_solomon.c
     ./receptor amostras_80m.bin      # deve mostrar um pacote com o dado 40
 
-As amostras são de um chirp ideal em SF8 com o ruído estimado a 80 m; não passaram pelo circuito simulado.
+As amostras são o PA0 do circuito simulado (sem os parasitas da placa) em SF8, a 80 m, com o ruído estimado somado depois.
 
 ## 5. Resultados das simulações, com 3,3 V
 
@@ -132,7 +132,7 @@ Gráfico: `graficos/alcance.png`.
 - **Corrente em 27 MHz na antena:** 4,0 mA sem a placa e 3,7 mA com ela. É a mesma de antes, porque quem alimenta a antena é o PA6. Por isso o campo não foi recalculado: a 3 m, cerca de 1.800 µV/m no canal e até 234 fora dele. Limites usados: 10.000 e 500 (Ato Anatel 14448/2017, lido só em trechos).
 - **Fios até a Blue Pill (8 cm):** com a barra de 20 pinos o G fica longe do PA6, e a ondulação rápida no PA0 sobe de 0,26 para 1,08 V pico a pico (PA0 entre 1,70 e 2,79 V; não corta). Com os 5 fios juntos, como fita, na ordem PA6, G, 3.3, G, PA0, cai para 0,52 V e o ganho fica em 271. Com 1 kΩ em série no PA0 e 150 pF ao G, junto da Blue Pill, cai para 0,27 V (ganho 221); com os dois, 0,21 V (ganho 257). Esse filtro **não faz parte do circuito**, por decisão do Victor; fica como recurso se o PA0 vier sujo na bancada. Simulado em `simulacoes/fios_bluepill.py`.
 - **Oscilação:** nenhuma com o PA6 parado, nem com os parasitas em dobro.
-- **Pacote inteiro atravessando o circuito (ngspice) e lido pelo código C:** 50 de 50 certos a 30 m e 50 de 50 a 80 m, sem os parasitas da placa (`graficos/pacote_80m.png`). **Medido no SF7, com o pacote antigo.** No SF8 o pacote é mais longo e a simulação para no meio por falta de memória (passou de 40 GB); falta refazer em pedaços.
+- **Pacote inteiro atravessando o circuito (ngspice) e lido pelo código C:** 50 de 50 certos a 30 m e 50 de 50 a 80 m, sem os parasitas da placa (`graficos/pacote_80m.png`). Medido no SF8, com uma palavra (13 chirps, 207 ms) e o ruído estimado. O pacote é simulado em pedaços de 18 ms que se sobrepõem; nas emendas a diferença foi de no máximo 15 µV no PA0.
 - **Tempo para voltar a ouvir depois de falar:** 0,9 ms (`graficos/fala_ouve.png`).
 
 As simulações de placa usam parasitas **estimados**, e a fonte de 3,3 V foi considerada limpa. O ruído que o processador põe nos 3,3 V só aparece na bancada.
@@ -209,7 +209,7 @@ Para refazer as simulações, dentro de `simulacoes/` e com uma pasta temporári
 
     python circuito.py T          # ganho e parasitas, uns 10 a 15 minutos
     python fios_bluepill.py feixe T   # fios até a Blue Pill (rc, feixe ou feixe_rc), uns 2 minutos
-    python pacote.py T 30         # pacote inteiro; no SF8 falta memória mesmo com 32 GB
+    python pacote.py T 30         # pacote inteiro; uns 9 minutos e 2 GB de disco por distância
     python pacote.py T 80
     python confere_pacote.py T    # passa os pacotes pelo código C
     python fala_ouve.py T

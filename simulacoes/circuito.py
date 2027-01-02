@@ -214,8 +214,7 @@ def simula(spice, opcoes, t0, t1, passo=2 * PASSO_MAX, so_pa0=False):
     linhas, nos = circuito(**opcoes)
     linhas += [".option reltol=1e-4 method=trap", f".tran {passo} {t1} {t0} {PASSO_MAX} uic", ".end"]
     vetores = [f"v({n})" for n in nos if n != "0"] + ["i(vi)"]
-    a = spice.simula(linhas, vetores[:1] if so_pa0 else vetores)
-    assert a[-1, 0] > t1 * 0.999, ("parou antes do fim", a[-1, 0], spice.log[-5:])
+    a = spice.simula(linhas, vetores[:1] if so_pa0 else vetores, t0, t1, passo)
     if so_pa0 or "0" not in nos:
         return a
     return np.insert(a, TERRA, 0, axis=1)  # o no 0 nao se grava
